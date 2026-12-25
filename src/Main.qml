@@ -7,7 +7,8 @@ ApplicationWindow {
     id: win
     width: 960
     height: 680
-    minimumWidth: 720
+    // Larger text needs more room for the rows of controls and the help.
+    minimumWidth: Math.max(720, looks.implicitWidth + 32, copies.implicitWidth + 200, help.implicitWidth + 32)
     minimumHeight: 460
     visible: true
     title: "Omatex"
@@ -23,29 +24,93 @@ ApplicationWindow {
     // What was just copied, for a moment: "source", "svg", "png", "failed" or "".
     property string copied: ""
 
+    // These work from the help popup too, which takes the keyboard from the
+    // window; with one window there is none for the wider context to confuse.
+    //
     // Closing the last window ends the app, except while it still holds the
     // clipboard, so quitting closes the window rather than calling Qt.quit().
-    Shortcut { sequence: "Ctrl+Q"; onActivated: win.close() }
-    Shortcut { sequence: "Ctrl+W"; onActivated: win.close() }
-    Shortcut { sequence: "F1"; onActivated: help.toggle() }
-    Shortcut { sequence: "Ctrl+?"; onActivated: help.toggle() }
-    Shortcut { sequence: "Ctrl+P"; onActivated: backend.copyPng() }
-    Shortcut { sequence: "Ctrl+G"; onActivated: backend.copySvg() }
-    Shortcut { sequence: "Ctrl+Shift+C"; onActivated: backend.copySource() }
-    Shortcut { sequence: "Ctrl+L"; onActivated: backend.latex = !backend.latex }
-    Shortcut { sequence: "Ctrl+I"; onActivated: backend.color = Qt.colorEqual(backend.color, "black") ? "white" : "black" }
-    Shortcut { sequence: "Ctrl+T"; onActivated: backend.transparent = !backend.transparent }
+    Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+W"; context: Qt.ApplicationShortcut; onActivated: win.close() }
+    Shortcut { sequence: "F1"; context: Qt.ApplicationShortcut; onActivated: help.toggle() }
+    Shortcut { sequence: "Ctrl+?"; context: Qt.ApplicationShortcut; onActivated: help.toggle() }
+    Shortcut { sequence: "Ctrl+P"; context: Qt.ApplicationShortcut; onActivated: backend.copyPng() }
+    Shortcut { sequence: "Ctrl+G"; context: Qt.ApplicationShortcut; onActivated: backend.copySvg() }
+    Shortcut { sequence: "Ctrl+Shift+C"; context: Qt.ApplicationShortcut; onActivated: backend.copySource() }
+    Shortcut { sequence: "Ctrl+L"; context: Qt.ApplicationShortcut; onActivated: backend.latex = !backend.latex }
+    Shortcut { sequence: "Ctrl+I"; context: Qt.ApplicationShortcut; onActivated: backend.color = Qt.colorEqual(backend.color, "black") ? "white" : "black" }
+    Shortcut { sequence: "Ctrl+T"; context: Qt.ApplicationShortcut; onActivated: backend.transparent = !backend.transparent }
 
     Timer { id: copiedTimer; interval: 2500; onTriggered: win.copied = "" }
     Connections {
         target: backend
         function onCopied(what) { win.copied = what; copiedTimer.restart() }
         function onCopyFailed() { win.copied = "failed"; copiedTimer.restart() }
-        function onSourceChanged() { if (editor.text !== backend.source) editor.text = backend.source }
+        function onLatexChanged() { win.editor.take() }
+    }
+
+    // One editor per language, so each keeps its undo history and cursor.
+    readonly property EquationEditor editor: backend.latex ? latexEditor : typstEditor
+
+    component EquationEditor: ScrollView {
+        id: view
+        required property bool inUse
+        required property string hint
+        property alias text: area.text
+        property alias area: area
+        signal edited(string text)
+        function take() { area.forceActiveFocus() }
+
+        anchors.fill: parent
+        anchors.margins: 2
+        visible: inUse
+        // A focus scope: without its own focus the editor's never becomes the
+        // window's.
+        focus: inUse
+
+        TextArea {
+            id: area
+            objectName: view.inUse ? "editor" : "otherEditor"
+            // Math source reads left to right in every language.
+            LayoutMirroring.enabled: false
+            LayoutMirroring.childrenInherit: true
+            focus: true
+            // Material sets each side, so padding alone loses.
+            topPadding: 12
+            bottomPadding: 12
+            leftPadding: 12
+            rightPadding: 12
+            background: null
+            font.family: "monospace"
+            font.pixelSize: theme.textSize + 4
+            wrapMode: TextEdit.Wrap
+            textFormat: TextEdit.PlainText
+            selectByMouse: true
+            Accessible.name: qsTr("Equation")
+            onTextChanged: view.edited(text)
+            // Last time's equation is carried on from its end.
+            Component.onCompleted: cursorPosition = length
+            KeyNavigation.priority: KeyNavigation.BeforeItem
+            KeyNavigation.tab: hex
+            KeyNavigation.backtab: hex
+
+            Label {
+                x: 12
+                y: 12
+                visible: area.length === 0 && area.preeditText === ""
+                text: view.hint
+                font: area.font
+                opacity: 0.4
+            }
+        }
     }
 
     component Action: Button {
         id: action
+        // One of a set, of which the highlighted one is chosen.
+        property bool choice: false
+        Accessible.role: choice ? Accessible.RadioButton : Accessible.Button
+        Accessible.checkable: choice
+        Accessible.checked: choice && highlighted
         focusPolicy: Qt.NoFocus
         padding: 10
         leftPadding: 16
@@ -84,7 +149,9 @@ ApplicationWindow {
         border.color: chosen ? theme.accent : theme.colors.muted
         Accessible.role: Accessible.RadioButton
         Accessible.name: label
+        Accessible.checkable: true
         Accessible.checked: chosen
+        Accessible.onPressAction: backend.color = ink
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
@@ -109,23 +176,23 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: theme.radius
-                color: backend.paper
+                color: backend.previewPaper
                 border.color: theme.colors.selection
                 clip: true
 
                 Image {
                     anchors.fill: parent
                     anchors.margins: 1
-                    visible: backend.transparent
+                    visible: backend.previewTransparent
                     source: "qrc:/checker.svg"
                     fillMode: Image.Tile
                 }
                 Image {
                     id: preview
                     objectName: "preview"
-                    // Half the copy's pixels is a comfortable reading size; a
-                    // larger equation shrinks to fit.
-                    readonly property real fit: Math.min(0.5, (paper.width - 48) / Math.max(1, implicitWidth),
+                    // A comfortable reading size, or smaller for an equation
+                    // that wouldn't fit.
+                    readonly property real fit: Math.min(backend.previewScale, (paper.width - 48) / Math.max(1, implicitWidth),
                                                          (paper.height - 48) / Math.max(1, implicitHeight))
                     anchors.centerIn: parent
                     width: implicitWidth * fit
@@ -143,24 +210,27 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     visible: backend.preview === "" && backend.error === ""
                     text: qsTr("Type an equation below")
-                    color: Qt.colorEqual(backend.paper, "white") ? "#5c5c66" : "#a0a0a8"
+                    color: Qt.colorEqual(backend.previewPaper, "white") ? "#5c5c66" : "#a0a0a8"
                     font.pixelSize: theme.textSize + 6
                 }
             }
 
             RowLayout {
+                id: looks
                 Layout.fillWidth: true
                 spacing: 8
 
                 Action {
                     objectName: "latex"
                     text: "LaTeX"
+                    choice: true
                     highlighted: backend.latex
                     onClicked: backend.latex = true
                 }
                 Action {
                     objectName: "typst"
                     text: "Typst"
+                    choice: true
                     highlighted: !backend.latex
                     onClicked: backend.latex = false
                 }
@@ -174,20 +244,35 @@ ApplicationWindow {
                     // Hex colors read left to right in every language.
                     LayoutMirroring.enabled: false
                     Layout.preferredWidth: theme.textSize * 8
-                    Layout.preferredHeight: 40
+                    Layout.preferredHeight: Math.max(40, Math.ceil(contentHeight) + 20)
+                    topPadding: 0
+                    bottomPadding: 0
+                    verticalAlignment: TextInput.AlignVCenter
                     font.family: "monospace"
                     font.pixelSize: win.font.pixelSize
                     maximumLength: 7
                     validator: RegularExpressionValidator { regularExpression: /#?[0-9a-fA-F]{6}/ }
                     Accessible.name: qsTr("Color")
-                    text: backend.color
+                    color: acceptableInput ? theme.foreground : theme.colors.red
+                    // Written only when it says another color, so correcting
+                    // one digit doesn't move the cursor.
+                    function show() {
+                        const typed = (text.startsWith("#") ? text : "#" + text).toLowerCase()
+                        if (typed !== backend.color.toString()) text = backend.color.toString()
+                    }
+                    Component.onCompleted: show()
+                    Connections {
+                        target: backend
+                        function onLookChanged() { hex.show() }
+                    }
                     onTextEdited: if (acceptableInput) backend.color = text.startsWith("#") ? text : "#" + text
-                    onAccepted: editor.forceActiveFocus()
-                    // Typing breaks the binding to the color, so leaving the
-                    // field restores it.
-                    onActiveFocusChanged: if (!activeFocus) text = Qt.binding(() => backend.color.toString())
-                    KeyNavigation.tab: editor
-                    KeyNavigation.backtab: editor
+                    onActiveFocusChanged: activeFocus ? selectAll() : show()
+                    // Leaving puts the color back over half a value.
+                    Keys.onReturnPressed: win.editor.take()
+                    Keys.onEnterPressed: win.editor.take()
+                    Keys.onEscapePressed: win.editor.take()
+                    KeyNavigation.tab: win.editor.area
+                    KeyNavigation.backtab: win.editor.area
                 }
                 CheckBox {
                     objectName: "transparent"
@@ -207,52 +292,22 @@ ApplicationWindow {
                 Layout.preferredHeight: Math.max(110, win.height * 0.22)
                 radius: theme.radius
                 color: theme.colors.lighter_background || theme.background
-                border.color: editor.activeFocus ? theme.accent : theme.colors.selection
+                border.color: win.editor.activeFocus ? theme.accent : theme.colors.selection
                 clip: true
 
-                ScrollView {
-                    anchors.fill: parent
-                    anchors.margins: 2
-                    // A focus scope: without its own focus the editor's never
-                    // becomes the window's.
-                    focus: true
-
-                    TextArea {
-                        id: editor
-                        objectName: "editor"
-                        // Math source reads left to right in every language.
-                        LayoutMirroring.enabled: false
-                        LayoutMirroring.childrenInherit: true
-                        focus: true
-                        // Material sets each side, so padding alone loses.
-                        topPadding: 12
-                        bottomPadding: 12
-                        leftPadding: 12
-                        rightPadding: 12
-                        background: null
-                        font.family: "monospace"
-                        font.pixelSize: theme.textSize + 4
-                        wrapMode: TextEdit.Wrap
-                        textFormat: TextEdit.PlainText
-                        selectByMouse: true
-                        text: backend.source
-                        Accessible.name: qsTr("Equation")
-                        onTextChanged: backend.source = text
-                        // Last time's equation is carried on from its end.
-                        Component.onCompleted: cursorPosition = length
-                        KeyNavigation.priority: KeyNavigation.BeforeItem
-                        KeyNavigation.tab: hex
-                        KeyNavigation.backtab: hex
-
-                        Label {
-                            x: 12
-                            y: 12
-                            visible: editor.length === 0 && editor.preeditText === ""
-                            text: backend.latex ? "e^{i\\pi} + 1 = 0" : "e^(i pi) + 1 = 0"
-                            font: editor.font
-                            opacity: 0.4
-                        }
-                    }
+                EquationEditor {
+                    id: latexEditor
+                    inUse: backend.latex
+                    text: backend.latexSource
+                    hint: "e^{i\\pi} + 1 = 0"
+                    onEdited: text => backend.latexSource = text
+                }
+                EquationEditor {
+                    id: typstEditor
+                    inUse: !backend.latex
+                    text: backend.typstSource
+                    hint: "e^(i pi) + 1 = 0"
+                    onEdited: text => backend.typstSource = text
                 }
             }
 
@@ -260,44 +315,65 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 spacing: 8
 
+                // The mark is red rather than the text, which few themes' red
+                // leaves readable.
+                Rectangle {
+                    objectName: "mistake"
+                    Layout.preferredWidth: 4
+                    Layout.preferredHeight: status.height
+                    radius: Math.min(2, theme.radius)
+                    color: theme.colors.red
+                    visible: win.copied === "failed" || (win.copied === "" && backend.error !== "")
+                }
                 Label {
+                    id: status
                     objectName: "status"
                     Layout.fillWidth: true
                     // Room for two lines always, so an error moves nothing.
-                    Layout.preferredHeight: fontMetrics.height * 2
+                    Layout.preferredHeight: Math.ceil(fontMetrics.height) * 2
+                    // Mirroring flips it, so an English error still starts at
+                    // the right in Arabic.
+                    horizontalAlignment: Text.AlignLeft
                     verticalAlignment: Text.AlignVCenter
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    color: backend.error !== "" || win.copied === "failed" ? theme.colors.red : theme.foreground
-                    text: backend.error !== "" ? backend.error
-                        : win.copied === "source" ? qsTr("Copied the source")
+                    text: win.copied === "source" ? qsTr("Copied the source")
                         : win.copied === "svg" ? qsTr("Copied as SVG")
                         : win.copied === "png" ? qsTr("Copied as PNG")
                         : win.copied === "failed" ? qsTr("The equation couldn't be copied")
+                        : backend.error !== "" ? backend.error
                         : backend.notice !== "" ? backend.notice
                         : qsTr("F1 shows the shortcuts")
                     FontMetrics { id: fontMetrics; font: win.font }
+                    HoverHandler { id: statusHover }
+                    ToolTip.visible: truncated && statusHover.hovered
+                    ToolTip.text: text
                 }
-                Action {
-                    objectName: "copySource"
-                    text: qsTr("Copy source")
-                    enabled: backend.source.trim() !== ""
-                    onClicked: backend.copySource()
-                }
-                Action {
-                    objectName: "copySvg"
-                    text: qsTr("Copy SVG")
-                    enabled: backend.canCopy
-                    onClicked: backend.copySvg()
-                }
-                Action {
-                    objectName: "copyPng"
-                    text: qsTr("Copy PNG")
-                    highlighted: true
-                    enabled: backend.canCopy
-                    onClicked: backend.copyPng()
+                RowLayout {
+                    id: copies
+                    spacing: 8
+
+                    Action {
+                        objectName: "copySource"
+                        text: qsTr("Copy source")
+                        enabled: backend.source.trim() !== ""
+                        onClicked: backend.copySource()
+                    }
+                    Action {
+                        objectName: "copySvg"
+                        text: qsTr("Copy SVG")
+                        enabled: backend.canCopy
+                        onClicked: backend.copySvg()
+                    }
+                    Action {
+                        objectName: "copyPng"
+                        text: qsTr("Copy PNG")
+                        highlighted: true
+                        enabled: backend.canCopy
+                        onClicked: backend.copyPng()
+                    }
                 }
             }
         }
@@ -311,7 +387,7 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 24
-        onClosed: editor.forceActiveFocus()
+        onClosed: win.editor.take()
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection

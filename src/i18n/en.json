@@ -9,6 +9,7 @@
   "Copy source": "Copy source",
   "Equation": "Equation",
   "F1 shows the shortcuts": "F1 shows the shortcuts",
+  "Not supported, so left out: %1": "Not supported, so left out: %1",
   "Quit": "Quit",
   "Show or hide the shortcuts": "Show or hide the shortcuts",
   "Switch between LaTeX and Typst": "Switch between LaTeX and Typst",
@@ -20,6 +21,7 @@
   "Transparent": "Transparent",
   "Transparent or filled background": "Transparent or filled background",
   "Type an equation below": "Type an equation below",
+  "Typst can't run: %1": "Typst can't run: %1",
   "Typst is not installed. Install it with: %1": "Typst is not installed. Install it with: %1",
   "White": "White"
 }

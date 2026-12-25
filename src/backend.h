@@ -15,13 +15,19 @@ class QMimeData;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
+    // Both languages' text, whichever is in use.
+    Q_PROPERTY(QString latexSource READ latexSource WRITE setLatexSource NOTIFY sourceChanged)
+    Q_PROPERTY(QString typstSource READ typstSource WRITE setTypstSource NOTIFY sourceChanged)
     Q_PROPERTY(bool latex READ latex WRITE setLatex NOTIFY latexChanged)
     Q_PROPERTY(QColor color READ color WRITE setColor NOTIFY lookChanged)
     Q_PROPERTY(bool transparent READ transparent WRITE setTransparent NOTIFY lookChanged)
-    // White behind dark type and black behind light: what an opaque copy is
-    // filled with, and what the preview shows a transparent one on.
-    Q_PROPERTY(QColor paper READ paper NOTIFY lookChanged)
+    // What the preview was rendered for, which an equation with a mistake in
+    // it leaves behind the current look.
+    Q_PROPERTY(QColor previewPaper READ previewPaper NOTIFY previewChanged)
+    Q_PROPERTY(bool previewTransparent READ previewTransparent NOTIFY previewChanged)
     Q_PROPERTY(QString preview READ preview NOTIFY previewChanged)
+    // The most screen pixels to draw per pixel of the preview.
+    Q_PROPERTY(qreal previewScale READ previewScale NOTIFY previewChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     // Trouble with the saved equation, which is no reason not to copy.
     Q_PROPERTY(QString notice READ notice NOTIFY errorChanged)
@@ -33,15 +39,24 @@ public:
     ~Backend() override;
 
     QString source() const { return m_latex ? m_latexSource : m_typstSource; }
-    void setSource(const QString &source);
+    void setSource(const QString &source) { m_latex ? setLatexSource(source) : setTypstSource(source); }
+    QString latexSource() const { return m_latexSource; }
+    void setLatexSource(const QString &source);
+    QString typstSource() const { return m_typstSource; }
+    void setTypstSource(const QString &source);
     bool latex() const { return m_latex; }
     void setLatex(bool latex);
     QColor color() const { return m_color; }
     void setColor(const QColor &color);
     bool transparent() const { return m_transparent; }
     void setTransparent(bool transparent);
-    QColor paper() const;
+    // White behind dark type and black behind light: what an opaque copy is
+    // filled with, and what the preview shows a transparent one on.
+    static QColor paperFor(const QColor &color);
+    QColor previewPaper() const { return paperFor(m_preview.isEmpty() ? m_color : m_previewColor); }
+    bool previewTransparent() const { return m_preview.isEmpty() ? m_transparent : m_previewTransparent; }
     QString preview() const { return m_preview; }
+    qreal previewScale() const { return 300.0 / m_previewResolution; }
     QString error() const;
     QString notice() const;
     // Only a mistake in the equation rules a copy out: a missing or slow
@@ -94,6 +109,9 @@ private:
     bool m_rendering = false;
     bool m_renderAgain = false;
     QString m_preview;
+    QColor m_previewColor;
+    int m_previewResolution = Renderer::copyResolution;
+    bool m_previewTransparent = true;
     Renderer::Failure m_failure = Renderer::Failure::None;
     QString m_message;
     bool m_copying = false;

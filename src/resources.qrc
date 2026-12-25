@@ -5,6 +5,7 @@
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
         <file alias="checker.svg">checker.svg</file>
+        <file alias="mitex/latex.typ">latex.typ</file>
         <file alias="mitex/lib.typ">../third_party/mitex/lib.typ</file>
         <file alias="mitex/mitex.typ">../third_party/mitex/mitex.typ</file>
         <file alias="mitex/mitex.wasm">../third_party/mitex/mitex.wasm</file>

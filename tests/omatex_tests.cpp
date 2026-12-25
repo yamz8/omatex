@@ -210,6 +210,13 @@ private slots:
         QTest::newRow("latex delimited") << "\\[ a^2 + b^2 \\]" << true;
         QTest::newRow("latex Japanese") << "x = \\text{\u901f\u3055}" << true;
         QTest::newRow("latex cancel") << "\\cancel{x} + \\overline{y}" << true;
+        QTest::newRow("latex nested") << "\\begin{equation}\\begin{split} b &= b \\\\ &= c \\end{split}\\end{equation}" << true;
+        QTest::newRow("latex fraction on top") << "\\begin{equation}\\begin{aligned} x &= \\frac{\\rho}{\\varepsilon_0} \\\\ y &= 0 \\end{aligned}\\end{equation}" << true;
+        QTest::newRow("latex boxed") << "\\boxed{x} + \\fbox{y}" << true;
+        QTest::newRow("latex Vmatrix") << "\\begin{Vmatrix} a & b \\\\ c & d \\end{Vmatrix}" << true;
+        QTest::newRow("latex row spacing") << "\\begin{aligned} a &= b \\\\[4pt] c &= d \\end{aligned}" << true;
+        QTest::newRow("latex text signs") << "\\text{R\\&D costs \\$3, l'arr\u00eat} + \\mbox{x}" << true;
+        QTest::newRow("typst shapes") << "#rect[$x$] #line(length: 1cm) #table[a]" << false;
         QTest::newRow("typst") << "integral_0^oo e^(-x^2) dif x = sqrt(pi) / 2" << false;
         QTest::newRow("typst aligned") << "a &= b \\\n &= c" << false;
         QTest::newRow("typst quotes") << "x \"if\" y" << false;
@@ -237,6 +244,11 @@ private slots:
                 }
             }
         }
+        // Ink at the edge means some of it was cut off.
+        for (int x = 0; x < image.width(); ++x)
+            QVERIFY(qAlpha(image.pixel(x, 0)) == 0 && qAlpha(image.pixel(x, image.height() - 1)) == 0);
+        for (int y = 0; y < image.height(); ++y)
+            QVERIFY(qAlpha(image.pixel(0, y)) == 0 && qAlpha(image.pixel(image.width() - 1, y)) == 0);
         QVERIFY(solid > 100);
         QCOMPARE(wrong, 0);
     }
@@ -276,8 +288,27 @@ private slots:
         const QString document = Renderer::document({"x\\\")\n#panic(\"out\")", false, Qt::black, {}});
         QVERIFY2(document.contains(R"~(eval("x\\\")\n#panic(\"out\")", mode: "math"))~"), qPrintable(document));
         // Evaluated code can read files, but only MiTeX's own folder.
-        const auto file = render(renderer, {"#read(\"/../../etc/passwd\")", false, Qt::black, {}});
+        const auto file = render(renderer, {"#read(\"/etc/passwd\")", false, Qt::black, {}});
         QCOMPARE(file.failure, Renderer::Failure::Rejected);
+        QVERIFY2(file.message.contains("not found"), qPrintable(file.message));
+    }
+
+    void rendererLooksForFontsOnlyWhenNeeded() {
+        QVERIFY(!Renderer::needsSystemFonts("\\alpha + \u03b2 = \\text{\u00e9t\u00e9}"));
+        QVERIFY(Renderer::needsSystemFonts("\\text{\u901f\u3055}"));
+        QVERIFY(Renderer::needsSystemFonts(QString::fromUtf8("\\text{\xF0\x9F\x99\x82}")));
+        // Two characters no font lacks look different; two missing ones are
+        // the same empty box.
+        Renderer renderer;
+        const auto one = render(renderer, {"\\text{\u901f}", true, Qt::black, {}});
+        const auto other = render(renderer, {"\\text{\u3055}", true, Qt::black, {}});
+        QVERIFY(one.data != other.data);
+    }
+
+    void rendererNamesWhatIsLeftOut() {
+        QCOMPARE(Renderer::leftOut("x^2 \\text{tag} \\textcolor{Red}{x} \\default"), QStringList());
+        QCOMPARE(Renderer::leftOut("x \\tag{1} \\textcolor{ForestGreen}{y}"), QStringList({"\\tag", "ForestGreen"}));
+        QCOMPARE(Renderer::leftOut("\\begin{array}{c|c} a \\\\ \\hline b \\end{array}"), QStringList({"\\hline", "|"}));
     }
 
     void rendererTakesOffDelimiters() {
@@ -326,9 +357,9 @@ private slots:
         QTest::qWait(20);
         backend.setSource("last");
         auto shown = [&] { return QByteArray::fromBase64(backend.preview().section(',', 1).toLatin1()); };
-        QTRY_VERIFY_WITH_TIMEOUT(shown().contains("mitex(\"last\")"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(shown().contains("latex(\"last\")"), 5000);
         QTest::qWait(400);
-        QVERIFY(shown().contains("mitex(\"last\")"));
+        QVERIFY(shown().contains("latex(\"last\")"));
     }
 
     void backendRemembersTheEquation() {
@@ -378,6 +409,19 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(copied.count(), 3, 10000);
         QVERIFY(clipboard->mimeData()->data("image/svg+xml").startsWith("<svg"));
         QVERIFY(clipboard->text().startsWith("<svg"));
+        // Copies are in the chosen look.
+        QVERIFY(clipboard->mimeData()->data("image/svg+xml").contains("#000000"));
+        backend.setColor(QColor("#ffeedd"));
+        backend.setTransparent(false);
+        backend.copySvg();
+        QTRY_COMPARE_WITH_TIMEOUT(copied.count(), 4, 10000);
+        QVERIFY(clipboard->text().contains("#ffeedd"));
+        backend.copyPng();
+        QTRY_COMPARE_WITH_TIMEOUT(copied.count(), 5, 10000);
+        const QImage filled = QImage::fromData(clipboard->mimeData()->data("image/png"), "PNG");
+        QCOMPARE(filled.pixelColor(0, 0), QColor(Qt::black));
+        QCOMPARE(Backend::paperFor(Qt::black), QColor(Qt::white));
+
         // The copy outlives the window until something else is copied.
         QVERIFY(backend.holdsClipboard());
         QGuiApplication::clipboard()->setText("from another app");
@@ -805,10 +849,53 @@ private slots:
                      ->property("color").value<QColor>(),
                  theme.accentForeground());
 
+        // Undo and the cursor survive a look at the other language.
+        QTest::keyClick(window, Qt::Key_End);
+        typeText(window, "+1");
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        auto *editor = item(window->contentItem(), "editor");
+        QVERIFY(editor->hasActiveFocus());
+        QCOMPARE(editor->property("cursorPosition").toInt(), 5);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(backend.source() != "x^2+1");
+
+        // A mistake takes up to two lines, stays the message until something
+        // is copied, and leaves the preview on the paper it was made for.
+        backend.setSource("x");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.error().isEmpty() && !backend.preview().isEmpty(), 10000);
+        QTest::qWait(300);
+        backend.setSource("\\" + QString(300, 'z'));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.error().isEmpty(), 10000);
+        QTRY_COMPARE(status->property("text").toString(), backend.error());
+        QCOMPARE(status->property("lineCount").toInt(), 2);
+        const QColor paper = backend.previewPaper();
+        backend.setColor(Qt::white);
+        QTest::qWait(500);
+        QCOMPARE(backend.previewPaper(), paper);
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(status->property("text").toString(), QString("Copied the source"));
+
+        // Correcting one digit of the color leaves the cursor there.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(hex->property("selectedText").toString(), QString("#ffffff"));
+        QTest::keyClick(window, Qt::Key_Home);
+        QTest::keyClick(window, Qt::Key_Right);
+        QTest::keyClick(window, Qt::Key_Delete);
+        typeText(window, "0");
+        QCOMPARE(backend.color(), QColor("#0fffff"));
+        QCOMPARE(hex->property("cursorPosition").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QVERIFY(editor->hasActiveFocus());
+
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, Qt::Key_F1);
         QTRY_VERIFY(help->property("opened").toBool());
         // A Material popup animates out: `opened` drops at once, `visible` after.
+        QTest::keyClick(window, Qt::Key_F1);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_F1);
+        QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 

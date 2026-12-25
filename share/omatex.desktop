@@ -6,6 +6,6 @@ Comment[da]=Skriv en ligning og kopiér den hvor som helst
 Exec=omatex
 Icon=omatex
 Terminal=false
-Categories=Education;Science;Math;
+Categories=Education;Math;
 Keywords=equation;formula;latex;typst;math;
 StartupWMClass=omatex

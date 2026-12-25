@@ -59,11 +59,20 @@ Backend::~Backend() {
     save();
 }
 
-void Backend::setSource(const QString &source) {
-    if (source == this->source())
+void Backend::setLatexSource(const QString &source) {
+    if (source == m_latexSource)
         return;
-    (m_latex ? m_latexSource : m_typstSource) = source;
-    edited(m_latex ? "latex" : "typst");
+    m_latexSource = source;
+    edited("latex");
+    emit sourceChanged();
+    emit canCopyChanged();
+}
+
+void Backend::setTypstSource(const QString &source) {
+    if (source == m_typstSource)
+        return;
+    m_typstSource = source;
+    edited("typst");
     emit sourceChanged();
     emit canCopyChanged();
 }
@@ -96,18 +105,19 @@ void Backend::setTransparent(bool transparent) {
     emit lookChanged();
 }
 
-QColor Backend::paper() const {
-    return qGray(m_color.rgb()) < 128 ? Qt::white : Qt::black;
+QColor Backend::paperFor(const QColor &color) {
+    return qGray(color.rgb()) < 128 ? Qt::white : Qt::black;
 }
 
 Renderer::Equation Backend::equation() const {
-    return {source(), m_latex, m_color, m_transparent ? QColor() : paper()};
+    return {source(), m_latex, m_color, m_transparent ? QColor() : paperFor(m_color)};
 }
 
 // Neither timer starts over, so typing without a pause still saves and shows.
 void Backend::edited(const QString &field) {
     m_unsaved << field;
     m_judged = false;
+    emit errorChanged();
     if (!m_save.isActive())
         m_save.start();
     if (!m_refresh.isActive())
@@ -128,7 +138,11 @@ void Backend::refresh() {
         return;
     }
     m_rendering = true;
-    m_renderer.render(equation(), Renderer::Format::Png, [this](const Renderer::Result &result) {
+    const Renderer::Equation shown = equation();
+    // A very long equation is shrunk to fit anyway, and drawing it at a copy's
+    // size takes seconds.
+    const int resolution = shown.source.size() > 1200 ? 150 : Renderer::copyResolution;
+    m_renderer.render(shown, Renderer::Format::Png, [this, shown, resolution](const Renderer::Result &result) {
         m_rendering = false;
         if (m_renderAgain) {
             m_renderAgain = false;
@@ -138,12 +152,15 @@ void Backend::refresh() {
                 return;
         }
         if (result.failure == Renderer::Failure::None) {
+            m_previewColor = shown.color;
+            m_previewResolution = resolution;
+            m_previewTransparent = !shown.background.isValid();
             m_preview = "data:image/png;base64," + QString::fromLatin1(result.data.toBase64());
             emit previewChanged();
         }
         // On a failure the last good preview stays.
         setFailure(result.failure, result.message);
-    });
+    }, resolution);
 }
 
 void Backend::setFailure(Renderer::Failure failure, const QString &message) {
@@ -162,6 +179,8 @@ QString Backend::error() const {
         return {};
     case Renderer::Failure::MissingTypst:
         return tr("Typst is not installed. Install it with: %1").arg("omarchy-pkg-add typst");
+    case Renderer::Failure::CannotRun:
+        return tr("Typst can't run: %1").arg(m_message);
     case Renderer::Failure::TimedOut:
         return tr("The equation took too long to render");
     case Renderer::Failure::Rejected:
@@ -173,6 +192,8 @@ QString Backend::error() const {
 QString Backend::notice() const {
     if (m_saveFailed)
         return tr("The equation can't be saved in %1").arg(QFileInfo(m_stateFile).absolutePath());
+    if (const QStringList missing = m_latex ? Renderer::leftOut(m_latexSource) : QStringList(); !missing.isEmpty())
+        return tr("Not supported, so left out: %1").arg(missing.join(", "));
     if (!m_keptAside.isEmpty())
         return tr("The last equation couldn't be read. Its file is kept as %1").arg(m_keptAside);
     return {};

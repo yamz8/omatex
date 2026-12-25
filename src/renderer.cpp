@@ -5,15 +5,13 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
 #include <algorithm>
 #include <sys/resource.h>
 
 namespace {
-
-// Large enough to stay sharp on a projected slide: 12pt type is 100 px tall.
-const char pixelsPerInch[] = "600";
 
 constexpr rlim_t memoryLimit = rlim_t(2) << 30;
 
@@ -85,8 +83,29 @@ bool Renderer::needsSystemFonts(const QString &source) {
         if (script != QChar::Script_Common && script != QChar::Script_Inherited && script != QChar::Script_Latin
             && script != QChar::Script_Greek)
             return true;
+        // Emoji and pictographs belong to no script.
+        if (c >= 0x1F000 || (c >= 0x2600 && c <= 0x27BF) || (c >= 0x2B00 && c <= 0x2BFF))
+            return true;
     }
     return false;
+}
+
+QStringList Renderer::leftOut(const QString &latex) {
+    QStringList found;
+    static const QRegularExpression dropped("\\\\(?:tag|hline|cline|def)(?![A-Za-z])");
+    for (auto it = dropped.globalMatch(latex); it.hasNext();)
+        found << it.next().captured();
+    static const QRegularExpression rules("\\\\begin\\{array\\}\\s*\\{[^}]*\\|[^}]*\\}");
+    if (latex.contains(rules))
+        found << "|";
+    // MiTeX's own list; any other name is drawn in the equation's color.
+    static const QSet<QString> colors{"red", "green", "blue", "cyan", "magenta", "yellow", "black", "white", "gray", "lightgray", "darkgray", "brown", "orange", "pink", "purple", "teal", "olive"};
+    static const QRegularExpression named("\\\\(?:text)?color(?:box)?\\{\\s*([A-Za-z]+)\\s*\\}");
+    for (auto it = named.globalMatch(latex); it.hasNext();)
+        if (const QString name = it.next().captured(1); !colors.contains(name.toLower()))
+            found << name;
+    found.removeDuplicates();
+    return found;
 }
 
 // The equation goes in as a string that Typst evaluates, so nothing in it can
@@ -95,8 +114,15 @@ QString Renderer::document(const Equation &equation) {
     const QString source = typstString(withoutDelimiters(equation.source, equation.latex));
     QString document = "#set page(width: auto, height: auto, margin: 4pt, fill: " + typstColor(equation.background)
                      + ")\n#set text(size: 12pt, fill: " + typstColor(equation.color) + ")\n";
+    // Typst's shapes are black whatever the text is, unless told otherwise.
+    const QString stroke = typstColor(equation.color);
+    document += "#set line(stroke: " + stroke + ")\n#set table(stroke: " + stroke + ")\n";
+    for (const char *shape : {"rect", "square", "circle", "ellipse"})
+        document += QString("#show %1.where(stroke: auto, fill: none): set %1(stroke: %2)\n").arg(shape, stroke);
+    // Typst's own choice of a fallback font leaves Arabic letters unjoined.
+    document += "#show regex(\"\\p{Arabic}+\"): set text(font: (\"Noto Naskh Arabic\", \"Noto Sans Arabic\"))\n";
     if (equation.latex)
-        document += "#import \"/lib.typ\": mitex\n#mitex(" + source + ")\n";
+        document += "#import \"/latex.typ\": latex\n#latex(" + source + ")\n";
     else
         document += "#math.equation(block: true, eval(" + source + ", mode: \"math\"))\n";
     return document;
@@ -108,7 +134,7 @@ QString Renderer::document(const Equation &equation) {
 // downloads.) An app left open for days can find its folder cleaned out of
 // /tmp, so it is checked every time.
 bool Renderer::unpackMitex() {
-    static const QStringList files{"lib.typ", "mitex.typ", "mitex.wasm", "specs/mod.typ", "specs/prelude.typ",
+    static const QStringList files{"latex.typ", "lib.typ", "mitex.typ", "mitex.wasm", "specs/mod.typ", "specs/prelude.typ",
                                    "specs/latex/standard.typ"};
     if (m_root && std::all_of(files.begin(), files.end(), [this](const QString &name) {
             return QFileInfo::exists(m_root->filePath(name)); }))
@@ -130,7 +156,7 @@ bool Renderer::unpackMitex() {
     return true;
 }
 
-void Renderer::render(const Equation &equation, Format format, const Callback &done) {
+void Renderer::render(const Equation &equation, Format format, const Callback &done, int pixelsPerInch) {
     auto answer = [this, done](const Result &result) {
         QTimer::singleShot(0, this, [done, result] { done(result); });
     };
@@ -139,7 +165,7 @@ void Renderer::render(const Equation &equation, Format format, const Callback &d
     if (typst.isEmpty())
         return answer({{}, Failure::MissingTypst, {}});
     if (!unpackMitex())
-        return answer({{}, Failure::Rejected, "can't write to " + QDir::tempPath()});
+        return answer({{}, Failure::CannotRun, QDir::tempPath()});
 
     auto *process = new QProcess(this);
     auto *timeout = new QTimer(process);
@@ -154,7 +180,7 @@ void Renderer::render(const Equation &equation, Format format, const Callback &d
             return;
         process->deleteLater();
         if (QFileInfo::exists(process->program()))
-            done({{}, Failure::Rejected, process->errorString()});
+            done({{}, Failure::CannotRun, process->errorString()});
         else
             done({{}, Failure::MissingTypst, {}});
     });
@@ -168,7 +194,7 @@ void Renderer::render(const Equation &equation, Format format, const Callback &d
             done({process->readAllStandardOutput(), Failure::None, {}});
     });
     QStringList arguments{"compile", "--root", m_root->path(), "--diagnostic-format", "short", "--format",
-                          format == Format::Svg ? "svg" : "png", "--ppi", pixelsPerInch};
+                          format == Format::Svg ? "svg" : "png", "--ppi", QString::number(pixelsPerInch)};
     // Finding the system's fonts takes three times as long as the rest of a
     // render, and Typst carries its own for math.
     if (!needsSystemFonts(equation.source))

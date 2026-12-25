@@ -16,7 +16,7 @@ class Renderer : public QObject {
 
 public:
     enum class Format { Svg, Png };
-    enum class Failure { None, MissingTypst, TimedOut, Rejected };
+    enum class Failure { None, MissingTypst, CannotRun, TimedOut, Rejected };
 
     struct Equation {
         QString source;
@@ -34,7 +34,8 @@ public:
     struct Result {
         QByteArray data;
         Failure failure = Failure::None;
-        // What Typst said, in its own words, when it rejected the equation.
+        // What Typst said, in its own words, when it rejected the equation, or
+        // the system when Typst can't run.
         QString message;
     };
 
@@ -44,8 +45,15 @@ public:
     explicit Renderer(QObject *parent = nullptr, const QString &typst = {}, int timeout = 10000);
     ~Renderer() override;
 
+    // Large enough to stay sharp on a projected slide: 12pt type is 100 px
+    // tall.
+    static constexpr int copyResolution = 600;
+
     // Runs in the background and answers once, from the event loop.
-    void render(const Equation &equation, Format format, const Callback &done);
+    void render(const Equation &equation, Format format, const Callback &done, int pixelsPerInch = copyResolution);
+
+    // The commands in a LaTeX equation that MiTeX leaves out without an error.
+    static QStringList leftOut(const QString &latex);
 
     // The Typst document for an equation, and the equation without the
     // delimiters ($…$, \[…\]) it was pasted with.

@@ -28,9 +28,20 @@ rendered as you type, and copy it as source, SVG or PNG.
 
 ## LaTeX support
 
-Equations are rendered by [Typst](https://typst.app). LaTeX is converted for it by
-[MiTeX](https://github.com/mitex-rs/mitex), which is bundled and covers most math
-commands but not every package.
+Equations are rendered by [Typst](https://typst.app) (tested with 0.15.1). LaTeX is
+converted for it by [MiTeX](https://github.com/mitex-rs/mitex), which is bundled.
+It covers everyday math, and a command it doesn't know is reported as an error.
+
+Some LaTeX is drawn, but not as LaTeX would:
+
+- `\tag`, the rules in an `array`, `\def` and unknown color names are left out, and
+  the window says so.
+- Every column of an `array` takes the first column's alignment.
+- Several `&` columns in one `align` row have no gap between them.
+- `|x|` and `\|x\|` have wide gaps inside the bars; `\left| x \right|` doesn't.
+- `{x^2}^3` and `\xleftarrow[below]{above}` come out wrong.
+
+A Typst equation can `#import` a published package, which Typst downloads.
 
 ## Build
 
