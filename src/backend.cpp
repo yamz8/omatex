@@ -205,6 +205,11 @@ QString Backend::error() const {
     case Renderer::Failure::TimedOut:
         return tr("The equation took too long to render");
     case Renderer::Failure::Rejected:
+        // MiTeX's own words for these name its insides.
+        if (m_latex && m_message.startsWith("missing argument"))
+            return tr("A command is missing something in braces, as in %1").arg("\\frac{a}{b}");
+        if (m_latex && m_message.contains("formula is not valid"))
+            return tr("A $ in text has no other $ to end it. For a dollar sign, type %1").arg("\\$");
         return m_message;
     }
     return {};
@@ -230,6 +235,8 @@ QString Backend::notice() const {
             return tr("Check this: these don't match: %1").arg(mistake.what);
         case Latex::Mistake::StrayAmpersand:
             return tr("Check this: & only works inside an environment such as %1").arg("\\begin{aligned}");
+        case Latex::Mistake::LongScript:
+            return tr("Check this: only the first digit moves. Use braces, as in %1").arg(mistake.what);
         case Latex::Mistake::Comment:
             return tr("Check this: everything after % is left out. For a percent sign, type %1").arg("\\%");
         }

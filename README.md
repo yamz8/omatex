@@ -9,7 +9,7 @@ rendered as you type, and copy it as source, SVG or PNG.
   background can be transparent. The preview shows the copy as it will look; nothing
   in it comes from the desktop theme.
 - A mistake is explained under the editor while the last good preview stays. LaTeX
-  that draws but is probably wrong, such as `x^2^3` or a missing `\end`, gets a warning.
+  that draws but is probably wrong, such as `x^10` or a missing `\end`, gets a warning.
 - Copies paste at 12pt, the size of ordinary text, in apps that read a PNG's
   resolution. PNGs have 600 pixels to the inch, so they can be enlarged.
 - LaTeX and Typst each keep their own text, and both are there on the next launch.

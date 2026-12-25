@@ -233,6 +233,8 @@ private slots:
         QTest::newRow("latex lengths") << "a \\kern 1em b \\mkern-3mu c \\hspace*{2ex} d" << true;
         QTest::newRow("latex substack") << "\\sum_{\\substack{0<i<n \\\\ j \\in A}} x" << true;
         QTest::newRow("latex boxed array") << "\\boxed{\\begin{array}{c|c} a & b \\end{array}}" << true;
+        QTest::newRow("latex primes") << "f_n''(x) + x_{ij}' + '" << true;
+        QTest::newRow("latex row gap") << "\\begin{aligned} a &= b \\\\[1em] c &= d \\end{aligned}" << true;
         QTest::newRow("typst shapes") << "#rect[$x$] #line(length: 1cm) #table[a]" << false;
         QTest::newRow("typst") << "integral_0^oo e^(-x^2) dif x = sqrt(pi) / 2" << false;
         QTest::newRow("typst aligned") << "a &= b \\\n &= c" << false;
@@ -340,6 +342,10 @@ private slots:
                                       << "\\begin{aligned}a & =b &\\qquad\\text{(1)}\\end{aligned}";
         QTest::newRow("mixed color") << "\\color{red!50} x" << "\\color[HTML]{ff8080} x";
         QTest::newRow("defined color") << "\\definecolor{me}{RGB}{1,2,255}\\textcolor{me}{x}" << "\\textcolor[HTML]{0102ff}{x}";
+        QTest::newRow("prime after a subscript") << "x_i'" << "x_i^{\\prime }";
+        QTest::newRow("prime and a power") << "x_i''^2 + x'^{2n}" << "x_i^{\\prime \\prime 2} + x^{\\prime 2n}";
+        QTest::newRow("optional argument") << "\\newcommand{\\pd}[2][x]{\\frac{#2}{#1}}\\pd{f}\\pd[y]{g}" << "\\frac{f}{x} \\frac{g}{y} ";
+        QTest::newRow("dots") << "a, \\dots, b + \\dots + c" << "a, \\ldots, b + \\cdots + c";
         // Left alone, for MiTeX to explain.
         QTest::newRow("unfinished") << "\\begin{align} a &= b" << "\\begin{align} a &= b";
         QTest::newRow("unknown") << "\\nosuch{x}" << "\\nosuch{x}";
@@ -360,6 +366,7 @@ private slots:
             {"\\begin{pmatrix} a & b", M::Unclosed}, {"\\begin{pmatrix} a \\end{bmatrix}", M::WrongEnd},
             {"\\end{align}", M::Unopened}, {"a & b", M::StrayAmpersand}, {"50% of x", M::Comment}, {"\\text{a", M::Unclosed},
             {"x^\\frac{1}{2}^3", M::DoubleSuperscript},
+            {"x^10", M::LongScript}, {"x_{i}^ 12", M::LongScript}, {"x^1 0 + x_i'^2 + x^{10} + 10^3 + \\frac12", M::None},
             {"{x^2}^3 + x^{2^3} + x_1^2 + x'^2 + f''(x)^2", M::None}, {"x^{2}{y}^3 x^\\alpha y^2", M::None},
             {"x^\\mathrm{T} A^2 \\sum_{i=1}^n x_i^2", M::None}, {"\\text{R&D 5^2^2} \\{ a \\} \\& \\%", M::None},
             {"\\begin{align} a &= b^2 \\\\ c &= d^2 \\end{align}^2", M::None}, {"x % a } comment\n + y", M::None},
@@ -371,6 +378,14 @@ private slots:
     void latexNoticesMistakes() {
         QFETCH(QString, source);
         QTEST(int(Latex::mistake(source).kind), "kind");
+    }
+
+    void textKeepsItsSpaces() {
+        Renderer renderer;
+        auto width = [&](const QString &source) {
+            return QImage::fromData(render(renderer, {source, true, Qt::black, {}}).data, "PNG").width();
+        };
+        QVERIFY(width("\\text{5 \\{n\\} 6}") > width("\\text{5\\{n\\}6}") + 30);
     }
 
     void pngSaysHowLargeItIs() {
@@ -405,6 +420,7 @@ private slots:
         const QString begin = "\\begin{align}";
         for (const QString &source : {QString(20000, '{'), QString(20000, '{') + QString(20000, '}'), begin.repeated(2000),
                                       QString("\\"), QString("\\begin"), QString("\\color"), QString("\\def"), QString("\\left"),
+                                      QString("\\newcommand{\\a}[1][x]{\\a\\a}\\a"),
                                       QString("\\begin{array}{*{50}{*{50}{*{50}{c}}}}a\\end{array}")}) {
             Latex::prepare(source);
             Latex::mistake(source);

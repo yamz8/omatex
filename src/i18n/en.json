@@ -1,4 +1,6 @@
 {
+  "A $ in text has no other $ to end it. For a dollar sign, type %1": "A $ in text has no other $ to end it. For a dollar sign, type %1",
+  "A command is missing something in braces, as in %1": "A command is missing something in braces, as in %1",
   "Background color": "Background color",
   "Black": "Black",
   "Black background": "Black background",
@@ -6,6 +8,7 @@
   "Check this: %1 is never closed": "Check this: %1 is never closed",
   "Check this: & only works inside an environment such as %1": "Check this: & only works inside an environment such as %1",
   "Check this: everything after % is left out. For a percent sign, type %1": "Check this: everything after % is left out. For a percent sign, type %1",
+  "Check this: only the first digit moves. Use braces, as in %1": "Check this: only the first digit moves. Use braces, as in %1",
   "Check this: these don't match: %1": "Check this: these don't match: %1",
   "Check this: two subscripts in a row. Use braces, as in %1": "Check this: two subscripts in a row. Use braces, as in %1",
   "Check this: two superscripts in a row. Use braces, as in %1": "Check this: two superscripts in a row. Use braces, as in %1",

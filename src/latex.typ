@@ -120,6 +120,12 @@
     math.class("relation", math.attach(math.limits(math.stretch(arrows.at(code.slice(1)))), t: room(above), b: room(below)))
   } else if kind == "M" {
     multline(rows)
+  } else if kind == "K" {
+    // As deep as a line usually is, and the space asked for.
+    context {
+      let deep = 0.3em.to-absolute() + length-of(code.slice(1)).to-absolute()
+      box(width: 0pt, height: deep, baseline: deep)
+    }
   } else if kind == "S" {
     let side = code.at(1, default: "c")
     math.mat(delim: none, row-gap: 0.15em, ..rows.map(row => (if side == "l" { mark + row.join() } else { row.join() },)))
@@ -128,7 +134,18 @@
   }
 }
 
+// Typst's math drops a space between a digit and a brace that come as pieces,
+// so text with nothing else in it goes in as one.
+#let whole-text(it) = {
+  if type(it) == content and it.has("children") and it.children.all(part => part == [ ] or part.has("text")) {
+    it.children.map(part => if part == [ ] { " " } else { part.text }).join()
+  } else {
+    it
+  }
+}
+
 #let fixes = (
+  textmath: whole-text,
   // MiTeX wraps these in a block set as an operator, whose height is wrong:
   // nested ones lost their first line's tops, and braces grew too tall.
   aligned: (..args) => if args.pos().len() > 0 {
@@ -137,6 +154,8 @@
   mitexarray: array,
   boxed: framed(6pt, math.display),
   fbox: framed(3pt, math.inline),
+  // Upright, as LaTeX has it.
+  sans: it => math.upright(math.sans(it)),
   xcancel: math.cancel.with(cross: true),
   hspace: it => h(length-of(it)),
 )
@@ -145,10 +164,9 @@
   // LaTeX has its own quotes, and Typst's turned an apostrophe the wrong way.
   set smartquote(enabled: false)
   let converted = mitex-convert(source)
-    .replace("\u{E000}", "&")
-    .replace("\u{E001}", "\\$")
+    .replace(regex("[\u{E002}-\u{E008}]"), found => "\\" + "&${}%#_".at(found.text.to-unicode() - 0xE002))
     // Typst keeps the spaces MiTeX writes around a bar, and grows a bare pair.
-    .replace(regex(" *\u{E002} *"), "\\|")
-    .replace(regex(" *\u{E003} *"), "\\‖")
+    .replace(regex(" *\u{E000} *"), "\\|")
+    .replace(regex(" *\u{E001} *"), "\\‖")
   math.equation(block: true, eval("$" + converted + "$", scope: mitex-scope + fixes))
 }

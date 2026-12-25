@@ -9,8 +9,10 @@
 namespace {
 
 // These stand for characters MiTeX would change, and latex.typ turns them
-// back after it: & and $ in text, | and \| in math.
-constexpr char16_t ampersand = 0xE000, dollar = 0xE001, bar = 0xE002, doubleBar = 0xE003;
+// back after it: | and \| in math, and in text the signs written with a
+// backslash, in this order.
+constexpr char16_t bar = 0xE000, doubleBar = 0xE001, firstSign = 0xE002, lastSign = 0xE008;
+constexpr char textSigns[] = "&${}%#_";
 
 // xcolor's own names, then its dvipsnames.
 const QHash<QString, QString> &namedColors() {
@@ -48,7 +50,7 @@ QString withoutComments(const QString &text) {
         } else if (text[i] == '%') {
             while (i < text.size() && text[i] != '\n')
                 ++i;
-        } else if (text[i].unicode() < ampersand || text[i].unicode() > doubleBar) {
+        } else if (text[i].unicode() < bar || text[i].unicode() > lastSign) {
             kept += text[i];
         }
     }
@@ -58,6 +60,8 @@ QString withoutComments(const QString &text) {
 struct Row {
     QStringList cells;
     QString tag;
+    // Extra space below it.
+    QString gap;
     // Whether a rule runs above it.
     bool ruled = false;
 };
@@ -87,6 +91,13 @@ private:
     QString color(const QString &spec);
     bool definition(const QString &name, const QString &s, qsizetype &i, QString *out);
     static QString columns(QString spec);
+
+    // Commands defined with an optional argument, whose order MiTeX mixes up,
+    // so they are written out here.
+    struct Macro { int arguments = 0; QString preset, meaning; };
+    bool expand(const Macro &macro, const QString &s, qsizetype &i, QString *out);
+    QHash<QString, Macro> m_macros;
+    int m_expansions = 0;
 
     QHash<QString, QString> m_colors;
 };
@@ -183,6 +194,9 @@ QList<Row> Rewriter::rows(const QString &body) {
     };
     auto endRow = [&] {
         endCell();
+        // A strut of no width makes the room.
+        if (!row.gap.isEmpty())
+            row.cells.last() += "\\begin{array}{K" + row.gap + "}{}\\end{array}";
         found << row;
         row = {};
     };
@@ -200,9 +214,12 @@ QList<Row> Rewriter::rows(const QString &body) {
                 if (i < body.size() && body[i] == '*')
                     ++i;
                 // Extra space, as in \\[4pt]. A bracket of another kind is math.
-                static const QRegularExpression gap("^\\s*\\[\\s*-?[0-9.]+\\s*[a-z]{2}\\s*\\]");
-                if (const auto match = gap.match(body.mid(i, 40)); match.hasMatch())
+                static const QRegularExpression gap("^\\s*\\[\\s*(-?[0-9.]+)\\s*([a-z]{2})\\s*\\]");
+                if (const auto match = gap.match(body.mid(i, 40)); match.hasMatch()) {
                     i += match.capturedLength();
+                    if (!match.captured(1).startsWith('-'))
+                        row.gap = match.captured(1) + match.captured(2);
+                }
                 endRow();
             } else if (name == "hline") {
                 row.ruled = true;
@@ -412,13 +429,48 @@ bool Rewriter::definition(const QString &name, const QString &s, qsizetype &i, Q
         const bool optional = group(s, at, &preset, '[');
         if (!argument(s, at, &meaning))
             return false;
-        if (optional)
-            count += "][" + preset;
+        if (optional) {
+            m_macros.insert(defined.trimmed().mid(1), {std::clamp(count.toInt(), 1, 9), preset, meaning});
+            i = at;
+            return true;
+        }
     }
+    m_macros.remove(defined.trimmed().mid(1));
     meaning = convert(meaning);
     if (name == "DeclareMathOperator")
         meaning = QString("\\operatorname") + (starred ? "*" : "") + "{" + meaning + "}";
     *out += "\\newcommand{" + defined.trimmed() + "}" + (count.isEmpty() ? "" : "[" + count + "]") + "{" + meaning + "}";
+    i = at;
+    return true;
+}
+
+bool Rewriter::expand(const Macro &macro, const QString &s, qsizetype &i, QString *out) {
+    // One that calls itself never ends, and a few that call each other twice
+    // outgrow any memory.
+    if (++m_expansions > 500)
+        return false;
+    QStringList arguments{macro.preset};
+    qsizetype at = i;
+    group(s, at, &arguments[0], '[');
+    while (arguments.size() < macro.arguments) {
+        QString next;
+        if (!argument(s, at, &next))
+            return false;
+        arguments << next;
+    }
+    QString meaning;
+    for (qsizetype j = 0; j < macro.meaning.size(); ++j) {
+        const int number = macro.meaning[j] == '#' && j + 1 < macro.meaning.size() ? macro.meaning[j + 1].digitValue() : 0;
+        if (number >= 1 && number <= arguments.size()) {
+            meaning += arguments[number - 1];
+            ++j;
+        } else {
+            meaning += macro.meaning[j];
+        }
+    }
+    if (meaning.size() > 20000)
+        return false;
+    *out += convert(meaning) + " ";
     i = at;
     return true;
 }
@@ -461,7 +513,7 @@ QString Rewriter::converted(const QString &s) {
             qsizetype next = i;
             skipSpace(s, next);
             const bool scripted = next < s.size() && (s[next] == '^' || s[next] == '_');
-            out += (!taken && scripted && (inner.contains('^') || inner.contains('_')) ? "\\mathord{" : "{")
+            out += (!taken && scripted && (inner.contains('^') || inner.contains('_') || inner.contains('\'')) ? "\\mathord{" : "{")
                  + convert(inner) + "}";
             if (start > 0 && (s[start - 1] == '^' || s[start - 1] == '_'))
                 taken = false;
@@ -471,6 +523,30 @@ QString Rewriter::converted(const QString &s) {
             out += QChar(bar);
             taken = false;
             ++i;
+            continue;
+        }
+        if (c == '\'' && !out.trimmed().isEmpty()) {
+            // MiTeX puts a prime after a subscript into it. As LaTeX has it, a
+            // prime is a superscript, and one written after it joins it.
+            QString primes;
+            while (i < s.size() && s[i] == '\'') {
+                primes += "\\prime ";
+                ++i;
+            }
+            qsizetype next = i;
+            skipSpace(s, next);
+            if (next < s.size() && s[next] == '^') {
+                ++next;
+                skipSpace(s, next);
+                // What a command there would take isn't known, so it is left
+                // for a superscript of its own.
+                if (next < s.size() && s[next] != '\\' && argument(s, next, &inner)) {
+                    primes += convert(inner);
+                    i = next;
+                }
+            }
+            out += "^{" + primes + "}";
+            taken = false;
             continue;
         }
         if (c == '[' && taken && group(s, i, &inner, '[')) {
@@ -486,8 +562,24 @@ QString Rewriter::converted(const QString &s) {
         }
 
         const QString name = command(s, i);
+        if (const auto macro = m_macros.constFind(name); macro != m_macros.constEnd()) {
+            if (!expand(Macro(*macro), s, i, &out))
+                return out + s.mid(start);
+            taken = false;
+            continue;
+        }
         taken = !symbols.contains(name);
-        if (name == "|" || name == "Vert") {
+        if (name == "dots") {
+            // Between signs LaTeX sets them at the signs' height.
+            qsizetype next = i;
+            skipSpace(s, next);
+            const bool sign = next < s.size()
+                && (QString("+-=<>*").contains(s[next])
+                    || (s[next] == '\\' && QSet<QString>{"cdot", "times", "pm", "mp", "le", "leq", "ge", "geq", "oplus", "otimes", "cup", "cap", "to"}
+                                                .contains(command(s, next))));
+            out += sign ? "\\cdots" : "\\ldots";
+            taken = false;
+        } else if (name == "|" || name == "Vert") {
             out += QChar(doubleBar);
             taken = false;
         } else if (name == "vert") {
@@ -499,7 +591,8 @@ QString Rewriter::converted(const QString &s) {
             taken = false;
         } else if (texts.contains(name)) {
             if (argument(s, i, &inner)) {
-                inner.replace("\\&", QString(QChar(ampersand))).replace("\\$", QString(QChar(dollar)));
+                for (int sign = 0; textSigns[sign]; ++sign)
+                    inner.replace(QString("\\") + textSigns[sign], QString(QChar(firstSign + sign)));
                 out += "\\" + (name == "mbox" || name == "textnormal" ? QString("text") : name) + "{" + inner + "}";
             } else {
                 out += s.mid(start, i - start);
@@ -665,6 +758,10 @@ Latex::Mistake Latex::mistake(const QString &source) {
             script = true;
             scriptCommand = false;
             ++i;
+            // x^10 raises the 1 alone.
+            static const QRegularExpression number("^\\s*([0-9]{2,})");
+            if (const auto match = number.match(source.mid(i, 20)); match.hasMatch())
+                return {Mistake::LongScript, "x" + QString(c) + "{" + match.captured(1) + "}"};
         } else if (c == '\'') {
             // x'^2 is fine and x^2' is not.
             if (open.last().super && !script)
