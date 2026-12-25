@@ -56,7 +56,7 @@ ApplicationWindow {
         required property bool inUse
         required property string hint
         property alias text: area.text
-        property alias area: area
+        property alias field: area
         signal edited(string text)
         function take() { area.forceActiveFocus() }
 
@@ -271,8 +271,8 @@ ApplicationWindow {
                     Keys.onReturnPressed: win.editor.take()
                     Keys.onEnterPressed: win.editor.take()
                     Keys.onEscapePressed: win.editor.take()
-                    KeyNavigation.tab: win.editor.area
-                    KeyNavigation.backtab: win.editor.area
+                    KeyNavigation.tab: win.editor.field
+                    KeyNavigation.backtab: win.editor.field
                 }
                 CheckBox {
                     objectName: "transparent"
