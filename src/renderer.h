@@ -52,9 +52,6 @@ public:
     // Runs in the background and answers once, from the event loop.
     void render(const Equation &equation, Format format, const Callback &done, int pixelsPerInch = copyResolution);
 
-    // The commands in a LaTeX equation that MiTeX leaves out without an error.
-    static QStringList leftOut(const QString &latex);
-
     // The Typst document for an equation, and the equation without the
     // delimiters ($…$, \[…\]) it was pasted with.
     static QString document(const Equation &equation);

@@ -1,5 +1,7 @@
 #include "backend.h"
 
+#include "latex.h"
+
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
@@ -8,8 +10,11 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QWindow>
+#include <algorithm>
 
 Backend::Backend(QObject *parent, const QString &stateFile, const QString &typst)
     : QObject(parent),
@@ -139,9 +144,9 @@ void Backend::refresh() {
     }
     m_rendering = true;
     const Renderer::Equation shown = equation();
-    // A very long equation is shrunk to fit anyway, and drawing it at a copy's
-    // size takes seconds.
-    const int resolution = shown.source.size() > 1200 ? 150 : Renderer::copyResolution;
+    // Drawn at a copy's size, a very long equation is slow to show and larger
+    // than a graphics card takes.
+    const int resolution = shown.source.size() > 600 ? 150 : Renderer::copyResolution;
     m_renderer.render(shown, Renderer::Format::Png, [this, shown, resolution](const Renderer::Result &result) {
         m_rendering = false;
         if (m_renderAgain) {
@@ -192,7 +197,7 @@ QString Backend::error() const {
 QString Backend::notice() const {
     if (m_saveFailed)
         return tr("The equation can't be saved in %1").arg(QFileInfo(m_stateFile).absolutePath());
-    if (const QStringList missing = m_latex ? Renderer::leftOut(m_latexSource) : QStringList(); !missing.isEmpty())
+    if (const QStringList missing = m_latex ? Latex::prepare(m_latexSource).leftOut : QStringList(); !missing.isEmpty())
         return tr("Not supported, so left out: %1").arg(missing.join(", "));
     if (!m_keptAside.isEmpty())
         return tr("The last equation couldn't be read. Its file is kept as %1").arg(m_keptAside);
@@ -234,6 +239,11 @@ void Backend::copyImage(Renderer::Format format) {
         if (result.failure != Renderer::Failure::None) {
             if (asked == equation())
                 setFailure(result.failure, result.message);
+            // With the window closed there is nowhere else to say so.
+            const auto windows = QGuiApplication::topLevelWindows();
+            if (std::none_of(windows.begin(), windows.end(), [](const QWindow *window) { return window->isVisible(); }))
+                QProcess::startDetached("notify-send", {"--app-name=Omatex", "--icon=omatex", "Omatex",
+                                                        tr("The equation couldn't be copied")});
             emit copyFailed();
             return;
         }

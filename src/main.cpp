@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include "backend.h"
+#include "quit.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -25,6 +26,7 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("omatex");
     app.setWindowIcon(QIcon::fromTheme("omatex", QIcon(":/omatex.svg")));
 
+    quitOnSignals();
     QQuickStyle::setStyle("Material");
 
     // Installed before anything is translated, and every qsTr() binding is

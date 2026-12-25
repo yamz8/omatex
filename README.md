@@ -23,25 +23,27 @@ rendered as you type, and copy it as source, SVG or PNG.
 | Ctrl+L | Switch between LaTeX and Typst |
 | Ctrl+I | Switch between black and white |
 | Ctrl+T | Transparent or filled background |
+| Alt+arrows | Scroll an equation too large to fit |
 | F1, Ctrl+? | Show or hide the shortcuts |
 | Ctrl+Q, Ctrl+W | Quit |
 
 ## LaTeX support
 
 Equations are rendered by [Typst](https://typst.app) (tested with 0.15.1). LaTeX is
-converted for it by [MiTeX](https://github.com/mitex-rs/mitex), which is bundled.
-It covers everyday math, and a command it doesn't know is reported as an error.
+converted for it by [MiTeX](https://github.com/mitex-rs/mitex), which is bundled,
+after Omatex has rewritten what MiTeX doesn't know. That covers everyday math, the
+amsmath environments, `\tag`, ruled arrays, `\newcommand` and `\def`, and xcolor's
+names and mixes (`red!50!blue`).
 
-Some LaTeX is drawn, but not as LaTeX would:
+- A command it doesn't know is reported as an error. That includes other packages'
+  commands, such as mhchem's `\ce` and siunitx's `\SI`.
+- `\cline` and unknown color names are left out, and the window says so.
+- Double rules in an `array` are drawn as one.
+- Tags follow their equation, since a copy has no page margin to put them at.
 
-- `\tag`, the rules in an `array`, `\def` and unknown color names are left out, and
-  the window says so.
-- Every column of an `array` takes the first column's alignment.
-- Several `&` columns in one `align` row have no gap between them.
-- `|x|` and `\|x\|` have wide gaps inside the bars; `\left| x \right|` doesn't.
-- `{x^2}^3` and `\xleftarrow[below]{above}` come out wrong.
-
-A Typst equation can `#import` a published package, which Typst downloads.
+In Typst, a stroke given only a width, as in `#box(stroke: 1pt)`, is black whatever
+the color picked. An equation can `#import` a published
+package, which Typst downloads.
 
 ## Build
 

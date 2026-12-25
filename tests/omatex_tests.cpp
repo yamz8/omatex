@@ -15,8 +15,11 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <csignal>
 
 #include "backend.h"
+#include "latex.h"
+#include "quit.h"
 #include "renderer.h"
 #include "theme.h"
 #include "translator.h"
@@ -216,6 +219,20 @@ private slots:
         QTest::newRow("latex Vmatrix") << "\\begin{Vmatrix} a & b \\\\ c & d \\end{Vmatrix}" << true;
         QTest::newRow("latex row spacing") << "\\begin{aligned} a &= b \\\\[4pt] c &= d \\end{aligned}" << true;
         QTest::newRow("latex text signs") << "\\text{R\\&D costs \\$3, l'arr\u00eat} + \\mbox{x}" << true;
+        QTest::newRow("latex bars") << "|x| + \\|v\\| + \\bigl| \\frac{a}{b} \\bigr|" << true;
+        QTest::newRow("latex power of a power") << "{x^2}^3" << true;
+        QTest::newRow("latex arrow labels") << "A \\xleftarrow[below]{above} B \\xrightarrow{f} C" << true;
+        QTest::newRow("latex ruled array") << "\\begin{array}{|l|c|r|} \\hline a & b & c \\\\ \\hline aaa & \\frac{b}{c} & ccc \\\\ \\hline \\end{array}" << true;
+        QTest::newRow("latex tags") << "\\begin{align} a &= b \\tag{1} \\\\ c+d &= e & f &= g \\tag*{A} \\end{align}" << true;
+        QTest::newRow("latex tagged gather") << "\\begin{gather} a \\tag{1} \\\\ b+c \\end{gather}" << true;
+        QTest::newRow("latex multline") << "\\begin{multline} a + b \\\\ + c \\\\ + d \\end{multline}" << true;
+        QTest::newRow("latex dcases") << "\\begin{dcases} \\frac{a}{b} & x > 0 \\\\ 0 & \\text{otherwise} \\end{dcases}" << true;
+        QTest::newRow("latex matrix sides") << "\\begin{pmatrix*}[r] -1 & 2 \\\\ 10 & -20 \\end{pmatrix*}" << true;
+        QTest::newRow("latex alignat") << "\\begin{alignat}{2} a &= b & c &= d \\end{alignat}" << true;
+        QTest::newRow("latex definitions") << "\\def\\n#1{\\|#1\\|} \\newcommand\\R{\\mathbb{R}} \\renewcommand{\\vec}[1]{\\mathbf{#1}} \\let\\e\\varepsilon \\DeclareMathOperator*{\\amax}{arg\\,max} \\amax_x \\n{\\vec{x}} \\in \\R, \\e" << true;
+        QTest::newRow("latex lengths") << "a \\kern 1em b \\mkern-3mu c \\hspace*{2ex} d" << true;
+        QTest::newRow("latex substack") << "\\sum_{\\substack{0<i<n \\\\ j \\in A}} x" << true;
+        QTest::newRow("latex boxed array") << "\\boxed{\\begin{array}{c|c} a & b \\end{array}}" << true;
         QTest::newRow("typst shapes") << "#rect[$x$] #line(length: 1cm) #table[a]" << false;
         QTest::newRow("typst") << "integral_0^oo e^(-x^2) dif x = sqrt(pi) / 2" << false;
         QTest::newRow("typst aligned") << "a &= b \\\n &= c" << false;
@@ -305,10 +322,50 @@ private slots:
         QVERIFY(one.data != other.data);
     }
 
-    void rendererNamesWhatIsLeftOut() {
-        QCOMPARE(Renderer::leftOut("x^2 \\text{tag} \\textcolor{Red}{x} \\default"), QStringList());
-        QCOMPARE(Renderer::leftOut("x \\tag{1} \\textcolor{ForestGreen}{y}"), QStringList({"\\tag", "ForestGreen"}));
-        QCOMPARE(Renderer::leftOut("\\begin{array}{c|c} a \\\\ \\hline b \\end{array}"), QStringList({"\\hline", "|"}));
+    void latexIsRewrittenForMitex_data() {
+        QTest::addColumn<QString>("source");
+        QTest::addColumn<QString>("rewritten");
+        QTest::newRow("argument, not a base") << "\\frac{a}{b^2}^3 x^{a^b}_c" << "\\frac{a}{b^2}^3 x^{a^b}_c";
+        QTest::newRow("base") << "\\cdot {b_1}^2" << "\\cdot \\mathord{b_1}^2";
+        QTest::newRow("bars in text") << "\\text{a|b} \\left| x \\right|" << "\\text{a|b} \\left|  x \\right| ";
+        QTest::newRow("comment") << "a % {\nb \\% c" << "a b \\% c";
+        QTest::newRow("columns") << "\\begin{array}{|l|*{2}{c}@{x}p{2cm}}a\\end{array}" << "\\begin{array}{AntIlIccl}a\\end{array}";
+        QTest::newRow("rules") << "\\begin{array}{c}\\hline a \\\\ b \\\\ \\hline\\end{array}"
+                               << "\\begin{array}{AntcH101}a \\\\ b\\end{array}";
+        QTest::newRow("gap between pairs") << "\\begin{align}a&=b&c&=d\\end{align}"
+                                           << "\\begin{aligned}a & =b\\qquad & c & =d\\end{aligned}";
+        QTest::newRow("no gap in alignat") << "\\begin{alignat}{2}a&=b&c&=d\\end{alignat}"
+                                           << "\\begin{aligned}a & =b & c & =d\\end{aligned}";
+        QTest::newRow("tags line up") << "\\begin{align}a&=b\\tag{1}\\end{align}"
+                                      << "\\begin{aligned}a & =b &\\qquad\\text{(1)}\\end{aligned}";
+        QTest::newRow("mixed color") << "\\color{red!50} x" << "\\color[HTML]{ff8080} x";
+        QTest::newRow("defined color") << "\\definecolor{me}{RGB}{1,2,255}\\textcolor{me}{x}" << "\\textcolor[HTML]{0102ff}{x}";
+        // Left alone, for MiTeX to explain.
+        QTest::newRow("unfinished") << "\\begin{align} a &= b" << "\\begin{align} a &= b";
+        QTest::newRow("unknown") << "\\nosuch{x}" << "\\nosuch{x}";
+    }
+
+    void latexIsRewrittenForMitex() {
+        QFETCH(QString, source);
+        QTEST(Latex::prepare(source).source, "rewritten");
+    }
+
+    void latexSurvivesAnything() {
+        QElapsedTimer timer;
+        timer.start();
+        const QString begin = "\\begin{align}";
+        for (const QString &source : {QString(20000, '{'), QString(20000, '{') + QString(20000, '}'), begin.repeated(2000),
+                                      QString("\\"), QString("\\begin"), QString("\\color"), QString("\\def"), QString("\\left"),
+                                      QString("\\begin{array}{*{50}{*{50}{*{50}{c}}}}a\\end{array}")})
+            Latex::prepare(source);
+        // Every edit runs it, on the thread that draws the window.
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+    }
+
+    void latexNamesWhatIsLeftOut() {
+        QCOMPARE(Latex::prepare("x^2 \\text{hline} \\textcolor{Red}{x} \\tag{1} \\default").leftOut, QStringList());
+        QCOMPARE(Latex::prepare("\\textcolor{Nocolor}{y} \\begin{array}{cc} a & b \\\\ \\cline{1-1} c \\end{array}").leftOut,
+                 QStringList({"Nocolor", "\\cline"}));
     }
 
     void rendererTakesOffDelimiters() {
@@ -447,6 +504,28 @@ private slots:
         QTimer::singleShot(5000, &window, [] { QCoreApplication::exit(1); });
         QCOMPARE(QCoreApplication::exec(), 0);
         QCOMPARE(copied.count(), 1);
+    }
+
+    void aCopyThatFailsWithoutAWindowIsNotified() {
+        QTemporaryDir dir;
+        const QByteArray path = qgetenv("PATH");
+        const QString command = dir.path() + "/notify-send";
+        QVERIFY(write(command, "#!/bin/bash\necho \"$*\" > '" + dir.path().toUtf8() + "/notified'\n"));
+        QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        qputenv("PATH", dir.path().toUtf8() + ":" + path);
+        Backend backend(nullptr, dir.path() + "/state.json", fakeTypst(dir.path(), "echo 'error: no' >&2; exit 1\n"));
+        backend.setSource("x");
+        backend.copyPng();
+        QTRY_COMPARE(lines(dir.path() + "/notified"), 1);
+        qputenv("PATH", path);
+    }
+
+    void theEndOfTheSessionQuits() {
+        quitOnSignals();
+        QObject failsafe;
+        QTimer::singleShot(0, this, [] { raise(SIGTERM); });
+        QTimer::singleShot(5000, &failsafe, [] { QCoreApplication::exit(1); });
+        QCOMPARE(QCoreApplication::exec(), 0);
     }
 
     void theLastCopyWins() {
@@ -875,6 +954,19 @@ private slots:
         QCOMPARE(backend.previewPaper(), paper);
         QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier);
         QCOMPARE(status->property("text").toString(), QString("Copied the source"));
+
+        // Too large to read when it fits, it scrolls, from its end.
+        backend.setSource(QString("x+").repeated(250) + "y");
+        auto *scroller = item(window->contentItem(), "scroller");
+        QTRY_VERIFY_WITH_TIMEOUT(scroller->property("contentWidth").toReal() > scroller->width() * 2, 10000);
+        const qreal end = scroller->property("contentWidth").toReal() - scroller->width();
+        QCOMPARE(scroller->property("contentX").toReal(), end);
+        QTest::keyClick(window, Qt::Key_Left, Qt::AltModifier);
+        QCOMPARE(scroller->property("contentX").toReal(), end - 120);
+        backend.setSource("x");
+        QTRY_COMPARE_WITH_TIMEOUT(scroller->property("contentWidth").toReal(), scroller->width(), 10000);
+        QCOMPARE(scroller->property("contentX").toReal(), 0.0);
+        backend.setSource("\\nosuch");
 
         // Correcting one digit of the color leaves the cursor there.
         QTest::keyClick(window, Qt::Key_Tab);

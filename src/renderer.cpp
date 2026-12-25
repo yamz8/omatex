@@ -1,11 +1,12 @@
 #include "renderer.h"
 
+#include "latex.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
-#include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
 #include <algorithm>
@@ -90,28 +91,11 @@ bool Renderer::needsSystemFonts(const QString &source) {
     return false;
 }
 
-QStringList Renderer::leftOut(const QString &latex) {
-    QStringList found;
-    static const QRegularExpression dropped("\\\\(?:tag|hline|cline|def)(?![A-Za-z])");
-    for (auto it = dropped.globalMatch(latex); it.hasNext();)
-        found << it.next().captured();
-    static const QRegularExpression rules("\\\\begin\\{array\\}\\s*\\{[^}]*\\|[^}]*\\}");
-    if (latex.contains(rules))
-        found << "|";
-    // MiTeX's own list; any other name is drawn in the equation's color.
-    static const QSet<QString> colors{"red", "green", "blue", "cyan", "magenta", "yellow", "black", "white", "gray", "lightgray", "darkgray", "brown", "orange", "pink", "purple", "teal", "olive"};
-    static const QRegularExpression named("\\\\(?:text)?color(?:box)?\\{\\s*([A-Za-z]+)\\s*\\}");
-    for (auto it = named.globalMatch(latex); it.hasNext();)
-        if (const QString name = it.next().captured(1); !colors.contains(name.toLower()))
-            found << name;
-    found.removeDuplicates();
-    return found;
-}
-
 // The equation goes in as a string that Typst evaluates, so nothing in it can
 // close the document around it.
 QString Renderer::document(const Equation &equation) {
-    const QString source = typstString(withoutDelimiters(equation.source, equation.latex));
+    const QString bare = withoutDelimiters(equation.source, equation.latex);
+    const QString source = typstString(equation.latex ? Latex::prepare(bare).source : bare);
     QString document = "#set page(width: auto, height: auto, margin: 4pt, fill: " + typstColor(equation.background)
                      + ")\n#set text(size: 12pt, fill: " + typstColor(equation.color) + ")\n";
     // Typst's shapes are black whatever the text is, unless told otherwise.

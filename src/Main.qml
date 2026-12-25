@@ -40,6 +40,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+I"; context: Qt.ApplicationShortcut; onActivated: backend.color = Qt.colorEqual(backend.color, "black") ? "white" : "black" }
     Shortcut { sequence: "Ctrl+T"; context: Qt.ApplicationShortcut; onActivated: backend.transparent = !backend.transparent }
 
+    Shortcut { sequence: "Alt+Left"; context: Qt.ApplicationShortcut; onActivated: scroller.scroll(-120, 0) }
+    Shortcut { sequence: "Alt+Right"; context: Qt.ApplicationShortcut; onActivated: scroller.scroll(120, 0) }
+    Shortcut { sequence: "Alt+Up"; context: Qt.ApplicationShortcut; onActivated: scroller.scroll(0, -120) }
+    Shortcut { sequence: "Alt+Down"; context: Qt.ApplicationShortcut; onActivated: scroller.scroll(0, 120) }
+
     Timer { id: copiedTimer; interval: 2500; onTriggered: win.copied = "" }
     Connections {
         target: backend
@@ -82,6 +87,9 @@ ApplicationWindow {
             background: null
             font.family: "monospace"
             font.pixelSize: theme.textSize + 4
+            // Source shows the characters in it: many coding fonts draw &= as
+            // one.
+            font.features: { "liga": 0, "calt": 0 }
             wrapMode: TextEdit.Wrap
             textFormat: TextEdit.PlainText
             selectByMouse: true
@@ -187,20 +195,71 @@ ApplicationWindow {
                     source: "qrc:/checker.svg"
                     fillMode: Image.Tile
                 }
-                Image {
-                    id: preview
-                    objectName: "preview"
-                    // A comfortable reading size, or smaller for an equation
-                    // that wouldn't fit.
-                    readonly property real fit: Math.min(backend.previewScale, (paper.width - 48) / Math.max(1, implicitWidth),
-                                                         (paper.height - 48) / Math.max(1, implicitHeight))
-                    anchors.centerIn: parent
-                    width: implicitWidth * fit
-                    height: implicitHeight * fit
-                    source: backend.preview
-                    cache: false
-                    mipmap: true
-                    opacity: backend.error === "" ? 1 : 0.35
+                // An equation too large to read when it all fits scrolls.
+                Flickable {
+                    id: scroller
+                    objectName: "scroller"
+                    anchors.fill: parent
+                    contentWidth: Math.max(width, preview.width + 48)
+                    contentHeight: Math.max(height, preview.height + 48)
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    // At the end, where the typing usually is, it stays there
+                    // as the equation grows.
+                    property bool atRight: true
+                    property bool atBottom: true
+                    function follow() {
+                        contentX = atRight ? contentWidth - width : Math.min(contentX, contentWidth - width)
+                        contentY = atBottom ? contentHeight - height : Math.min(contentY, contentHeight - height)
+                    }
+                    function scroll(x, y) {
+                        contentX = Math.max(0, Math.min(contentWidth - width, contentX + x))
+                        contentY = Math.max(0, Math.min(contentHeight - height, contentY + y))
+                        settle()
+                    }
+                    function settle() {
+                        atRight = contentX >= contentWidth - width - 1
+                        atBottom = contentY >= contentHeight - height - 1
+                    }
+                    onMovementEnded: settle()
+                    onContentWidthChanged: follow()
+                    onContentHeightChanged: follow()
+                    onWidthChanged: follow()
+                    onHeightChanged: follow()
+                    ScrollBar.horizontal: ScrollBar {
+                        policy: scroller.contentWidth > scroller.width ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                        onPressedChanged: if (!pressed) scroller.settle()
+                    }
+                    ScrollBar.vertical: ScrollBar {
+                        policy: scroller.contentHeight > scroller.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                        onPressedChanged: if (!pressed) scroller.settle()
+                    }
+
+                    // A plain wheel goes along an equation that is only wide.
+                    WheelHandler {
+                        acceptedDevices: PointerDevice.Mouse
+                        enabled: scroller.contentHeight <= scroller.height && scroller.contentWidth > scroller.width
+                        onWheel: event => scroller.scroll(-event.angleDelta.y - event.angleDelta.x, 0)
+                    }
+
+                    Image {
+                        id: preview
+                        objectName: "preview"
+                        // A comfortable reading size, or down to half of it for an
+                        // equation that wouldn't fit.
+                        readonly property real fit: Math.max(backend.previewScale / 2,
+                                                             Math.min(backend.previewScale,
+                                                                      (paper.width - 48) / Math.max(1, implicitWidth),
+                                                                      (paper.height - 48) / Math.max(1, implicitHeight)))
+                        x: (scroller.contentWidth - width) / 2
+                        y: (scroller.contentHeight - height) / 2
+                        width: implicitWidth * fit
+                        height: implicitHeight * fit
+                        source: backend.preview
+                        cache: false
+                        mipmap: true
+                        opacity: backend.error === "" ? 1 : 0.35
+                    }
                 }
                 Label {
                     objectName: "empty"
@@ -388,6 +447,8 @@ ApplicationWindow {
         focus: true
         padding: 24
         onClosed: win.editor.take()
+        // Material's own veil over a dark window is a bright one.
+        Overlay.modal: Rectangle { color: "#80000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
@@ -409,6 +470,7 @@ ApplicationWindow {
                     { keys: "Ctrl+L", action: qsTr("Switch between LaTeX and Typst") },
                     { keys: "Ctrl+I", action: qsTr("Switch between black and white") },
                     { keys: "Ctrl+T", action: qsTr("Transparent or filled background") },
+                    { keys: "Alt+\u2190\u2191\u2193\u2192", action: qsTr("Scroll a large equation") },
                     { keys: "F1, Ctrl+?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Ctrl+Q, Ctrl+W", action: qsTr("Quit") }
                 ]
