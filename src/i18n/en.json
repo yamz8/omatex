@@ -1,0 +1,22 @@
+{
+  "Black": "Black",
+  "Color": "Color",
+  "Copied as PNG": "Copied as PNG",
+  "Copied as SVG": "Copied as SVG",
+  "Copied the source": "Copied the source",
+  "Copy PNG": "Copy PNG",
+  "Copy SVG": "Copy SVG",
+  "Copy source": "Copy source",
+  "Equation": "Equation",
+  "F1 shows the shortcuts": "F1 shows the shortcuts",
+  "Quit": "Quit",
+  "Show or hide the shortcuts": "Show or hide the shortcuts",
+  "Switch between LaTeX and Typst": "Switch between LaTeX and Typst",
+  "Switch between black and white": "Switch between black and white",
+  "The equation took too long to render": "The equation took too long to render",
+  "Transparent": "Transparent",
+  "Transparent or filled background": "Transparent or filled background",
+  "Type an equation below": "Type an equation below",
+  "Typst is not installed. Install it with: %1": "Typst is not installed. Install it with: %1",
+  "White": "White"
+}

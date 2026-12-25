@@ -1,0 +1,22 @@
+{
+  "Black": "Sort",
+  "Color": "Farve",
+  "Copied as PNG": "Kopieret som PNG",
+  "Copied as SVG": "Kopieret som SVG",
+  "Copied the source": "Kilden er kopieret",
+  "Copy PNG": "Kopiér PNG",
+  "Copy SVG": "Kopiér SVG",
+  "Copy source": "Kopiér kilde",
+  "Equation": "Ligning",
+  "F1 shows the shortcuts": "F1 viser genvejene",
+  "Quit": "Afslut",
+  "Show or hide the shortcuts": "Vis eller skjul genvejene",
+  "Switch between LaTeX and Typst": "Skift mellem LaTeX og Typst",
+  "Switch between black and white": "Skift mellem sort og hvid",
+  "The equation took too long to render": "Ligningen tog for lang tid at tegne",
+  "Transparent": "Gennemsigtig",
+  "Transparent or filled background": "Gennemsigtig eller udfyldt baggrund",
+  "Type an equation below": "Skriv en ligning nedenfor",
+  "Typst is not installed. Install it with: %1": "Typst er ikke installeret. Installér det med: %1",
+  "White": "Hvid"
+}

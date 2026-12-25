@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omatex
+Comment=Write an equation and copy it anywhere
+Comment[da]=Skriv en ligning og kopiér den hvor som helst
+Exec=omatex
+Icon=omatex
+Terminal=false
+Categories=Education;Science;Math;
+Keywords=equation;formula;latex;typst;math;
+StartupWMClass=omatex

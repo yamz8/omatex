@@ -1,0 +1,224 @@
+#include "backend.h"
+
+#include <QClipboard>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMimeData>
+#include <QSaveFile>
+#include <QStandardPaths>
+
+Backend::Backend(QObject *parent, const QString &stateFile, const QString &typst)
+    : QObject(parent),
+      m_stateFile(!stateFile.isEmpty() ? stateFile
+                                       : QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation)
+                                             + "/omatex/equation.json"),
+      m_renderer(nullptr, typst) {
+    m_refresh.setSingleShot(true);
+    m_refresh.setInterval(60);
+    connect(&m_refresh, &QTimer::timeout, this, &Backend::refresh);
+    m_save.setSingleShot(true);
+    m_save.setInterval(500);
+    connect(&m_save, &QTimer::timeout, this, &Backend::save);
+
+    // On Wayland a copy lives only as long as the app that made it, and
+    // copying and then quitting is what this app is for. So the app stays,
+    // windowless, until something else is copied.
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    connect(clipboard, &QClipboard::dataChanged, this, [this, clipboard] {
+        // The editor's own Ctrl+C counts too.
+        if (m_copying || clipboard->ownsClipboard()) {
+            if (!m_clipboardLock)
+                m_clipboardLock = std::make_unique<QEventLoopLocker>();
+        } else {
+            m_clipboardLock.reset();
+        }
+    });
+
+    load();
+    refresh();
+}
+
+Backend::~Backend() {
+    save();
+}
+
+void Backend::setSource(const QString &source) {
+    if (source == this->source())
+        return;
+    (m_latex ? m_latexSource : m_typstSource) = source;
+    emit sourceChanged();
+    emit canCopyChanged();
+    edited();
+}
+
+// Each language keeps its own text: neither can be read as the other, and
+// switching shouldn't lose anything.
+void Backend::setLatex(bool latex) {
+    if (latex == m_latex)
+        return;
+    m_latex = latex;
+    emit latexChanged();
+    emit sourceChanged();
+    emit canCopyChanged();
+    edited();
+}
+
+void Backend::setColor(const QColor &color) {
+    if (!color.isValid() || color == m_color)
+        return;
+    m_color = color;
+    emit lookChanged();
+    edited();
+}
+
+void Backend::setTransparent(bool transparent) {
+    if (transparent == m_transparent)
+        return;
+    m_transparent = transparent;
+    emit lookChanged();
+    edited();
+}
+
+QColor Backend::paper() const {
+    return qGray(m_color.rgb()) < 128 ? Qt::white : Qt::black;
+}
+
+Renderer::Equation Backend::equation() const {
+    return {source(), m_latex, m_color, m_transparent ? QColor() : paper()};
+}
+
+void Backend::edited() {
+    m_unsaved = true;
+    m_save.start();
+    m_refresh.start();
+}
+
+// One preview renders at a time, and the newest edit made meanwhile goes next,
+// so fast typing neither piles up processes nor starves the preview.
+void Backend::refresh() {
+    if (m_rendering) {
+        m_renderAgain = true;
+        return;
+    }
+    if (source().trimmed().isEmpty()) {
+        m_preview.clear();
+        emit previewChanged();
+        setFailure(Renderer::Failure::None);
+        return;
+    }
+    m_rendering = true;
+    m_renderer.render(equation(), Renderer::Format::Png, [this](const Renderer::Result &result) {
+        m_rendering = false;
+        if (m_renderAgain) {
+            m_renderAgain = false;
+            refresh();
+            // The text has moved on, and half-typed commands always fail.
+            if (result.failure != Renderer::Failure::None || !m_rendering)
+                return;
+        }
+        if (result.failure == Renderer::Failure::None) {
+            m_preview = "data:image/png;base64," + QString::fromLatin1(result.data.toBase64());
+            emit previewChanged();
+        }
+        // On a failure the last good preview stays.
+        setFailure(result.failure, result.message);
+    });
+}
+
+void Backend::setFailure(Renderer::Failure failure, const QString &message) {
+    if (failure == m_failure && message == m_message)
+        return;
+    m_failure = failure;
+    m_message = message;
+    emit errorChanged();
+    emit canCopyChanged();
+}
+
+QString Backend::error() const {
+    switch (m_failure) {
+    case Renderer::Failure::None:
+        return {};
+    case Renderer::Failure::MissingTypst:
+        return tr("Typst is not installed. Install it with: %1").arg("omarchy-pkg-add typst");
+    case Renderer::Failure::TimedOut:
+        return tr("The equation took too long to render");
+    case Renderer::Failure::Rejected:
+        return m_message;
+    }
+    return {};
+}
+
+void Backend::copySource() {
+    if (source().trimmed().isEmpty())
+        return;
+    auto *data = new QMimeData;
+    data->setText(source());
+    copy(data);
+    emit copied("source");
+}
+
+void Backend::copy(QMimeData *data) {
+    // Not every platform says who owns the clipboard, so a change made here
+    // is known by when it happens.
+    m_copying = true;
+    if (!m_clipboardLock)
+        m_clipboardLock = std::make_unique<QEventLoopLocker>();
+    QGuiApplication::clipboard()->setMimeData(data);
+    m_copying = false;
+}
+
+void Backend::copyImage(Renderer::Format format) {
+    if (!canCopy())
+        return;
+    // Rendered afresh: the preview may be an edit behind.
+    m_renderer.render(equation(), format, [this, format](const Renderer::Result &result) {
+        if (result.failure != Renderer::Failure::None) {
+            setFailure(result.failure, result.message);
+            return;
+        }
+        auto *data = new QMimeData;
+        if (format == Renderer::Format::Svg) {
+            data->setData("image/svg+xml", result.data);
+            // Many design tools and every text editor take an SVG as text.
+            data->setText(QString::fromUtf8(result.data));
+        } else {
+            data->setData("image/png", result.data);
+        }
+        copy(data);
+        emit copied(format == Renderer::Format::Svg ? "svg" : "png");
+    });
+}
+
+void Backend::load() {
+    QFile file(m_stateFile);
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject state = QJsonDocument::fromJson(file.readAll()).object();
+    m_latexSource = state.value("latex").toString();
+    m_typstSource = state.value("typst").toString();
+    m_latex = state.value("language").toString() != "typst";
+    if (const QColor color(state.value("color").toString()); color.isValid())
+        m_color = color;
+    m_transparent = state.value("transparent").toBool(true);
+}
+
+void Backend::save() {
+    if (!m_unsaved)
+        return;
+    const QJsonObject state{{"latex", m_latexSource},
+                            {"typst", m_typstSource},
+                            {"language", m_latex ? "latex" : "typst"},
+                            {"color", m_color.name()},
+                            {"transparent", m_transparent}};
+    QDir().mkpath(QFileInfo(m_stateFile).absolutePath());
+    QSaveFile file(m_stateFile);
+    file.setDirectWriteFallback(false);
+    if (file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(state).toJson()) >= 0 && file.commit())
+        m_unsaved = false;
+    else
+        qWarning("omatex: can't save %s: %s", qPrintable(m_stateFile), qPrintable(file.errorString()));
+}
