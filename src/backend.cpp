@@ -99,6 +99,11 @@ void Backend::setColor(const QColor &color) {
         return;
     m_color = color;
     edited("color");
+    // Nothing shows on a fill of its own color.
+    if (m_fill == color) {
+        m_fill = QColor();
+        edited("fill");
+    }
     emit lookChanged();
 }
 
@@ -110,12 +115,23 @@ void Backend::setTransparent(bool transparent) {
     emit lookChanged();
 }
 
+// Picking one is asking for one.
+void Backend::setFill(const QColor &fill) {
+    if (!fill.isValid() || (!m_transparent && fill == this->fill()))
+        return;
+    m_fill = fill;
+    m_transparent = false;
+    edited("fill");
+    edited("transparent");
+    emit lookChanged();
+}
+
 QColor Backend::paperFor(const QColor &color) {
     return qGray(color.rgb()) < 128 ? Qt::white : Qt::black;
 }
 
 Renderer::Equation Backend::equation() const {
-    return {source(), m_latex, m_color, m_transparent ? QColor() : paperFor(m_color)};
+    return {source(), m_latex, m_color, m_transparent ? QColor() : fill()};
 }
 
 // Neither timer starts over, so typing without a pause still saves and shows.
@@ -157,7 +173,7 @@ void Backend::refresh() {
                 return;
         }
         if (result.failure == Renderer::Failure::None) {
-            m_previewColor = shown.color;
+            m_previewPaper = shown.background.isValid() ? shown.background : paperFor(shown.color);
             m_previewResolution = resolution;
             m_previewTransparent = !shown.background.isValid();
             m_preview = "data:image/png;base64," + QString::fromLatin1(result.data.toBase64());
@@ -197,6 +213,27 @@ QString Backend::error() const {
 QString Backend::notice() const {
     if (m_saveFailed)
         return tr("The equation can't be saved in %1").arg(QFileInfo(m_stateFile).absolutePath());
+    if (m_latex) {
+        const Latex::Mistake mistake = Latex::mistake(m_latexSource);
+        switch (mistake.kind) {
+        case Latex::Mistake::None:
+            break;
+        case Latex::Mistake::DoubleSuperscript:
+            return tr("Check this: two superscripts in a row. Use braces, as in %1").arg("x^{2^3}");
+        case Latex::Mistake::DoubleSubscript:
+            return tr("Check this: two subscripts in a row. Use braces, as in %1").arg("x_{2_3}");
+        case Latex::Mistake::Unclosed:
+            return tr("Check this: %1 is never closed").arg(mistake.what);
+        case Latex::Mistake::Unopened:
+            return tr("Check this: %1 closes nothing").arg(mistake.what);
+        case Latex::Mistake::WrongEnd:
+            return tr("Check this: these don't match: %1").arg(mistake.what);
+        case Latex::Mistake::StrayAmpersand:
+            return tr("Check this: & only works inside an environment such as %1").arg("\\begin{aligned}");
+        case Latex::Mistake::Comment:
+            return tr("Check this: everything after % is left out. For a percent sign, type %1").arg("\\%");
+        }
+    }
     if (const QStringList missing = m_latex ? Latex::prepare(m_latexSource).leftOut : QStringList(); !missing.isEmpty())
         return tr("Not supported, so left out: %1").arg(missing.join(", "));
     if (!m_keptAside.isEmpty())
@@ -286,6 +323,7 @@ void Backend::load() {
     if (const QColor color(state.value("color").toString()); color.isValid())
         m_color = color;
     m_transparent = state.value("transparent").toBool(true);
+    m_fill = QColor(state.value("fill").toString());
 }
 
 // Another window may have saved since this one started, so only what was
@@ -297,7 +335,8 @@ void Backend::save() {
                            {"typst", m_typstSource},
                            {"language", m_latex ? "latex" : "typst"},
                            {"color", m_color.name()},
-                           {"transparent", m_transparent}};
+                           {"transparent", m_transparent},
+                           {"fill", m_fill.isValid() ? m_fill.name() : QString()}};
     QJsonObject state;
     if (QFile saved(m_stateFile); saved.open(QIODevice::ReadOnly))
         state = QJsonDocument::fromJson(saved.readAll()).object();

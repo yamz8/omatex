@@ -7,9 +7,8 @@ ApplicationWindow {
     id: win
     width: 960
     height: 680
-    // Larger text needs more room for the rows of controls and the help.
-    minimumWidth: Math.max(720, looks.implicitWidth + 32, copies.implicitWidth + 200, help.implicitWidth + 32)
-    minimumHeight: 460
+    minimumWidth: 280
+    minimumHeight: 260
     visible: true
     title: "Omatex"
     color: theme.background
@@ -21,6 +20,11 @@ ApplicationWindow {
     font.pixelSize: theme.textSize + 2
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    // A tiling desktop gives a window any size it likes, so the controls take
+    // less room, and then more rows, before the equation is crowded out.
+    readonly property bool low: height < theme.textSize * 38
+    readonly property bool narrow: width < theme.textSize * 38
+    readonly property bool tiny: width < theme.textSize * 31
     // What was just copied, for a moment: "source", "svg", "png", "failed" or "".
     property string copied: ""
 
@@ -80,8 +84,8 @@ ApplicationWindow {
             LayoutMirroring.childrenInherit: true
             focus: true
             // Material sets each side, so padding alone loses.
-            topPadding: 12
-            bottomPadding: 12
+            topPadding: win.low ? 6 : 12
+            bottomPadding: win.low ? 6 : 12
             leftPadding: 12
             rightPadding: 12
             background: null
@@ -98,12 +102,12 @@ ApplicationWindow {
             // Last time's equation is carried on from its end.
             Component.onCompleted: cursorPosition = length
             KeyNavigation.priority: KeyNavigation.BeforeItem
-            KeyNavigation.tab: hex
-            KeyNavigation.backtab: hex
+            KeyNavigation.tab: hex.visible ? hex : null
+            KeyNavigation.backtab: paperHex.visible ? paperHex : hex.visible ? hex : null
 
             Label {
                 x: 12
-                y: 12
+                y: area.topPadding
                 visible: area.length === 0 && area.preeditText === ""
                 text: view.hint
                 font: area.font
@@ -120,9 +124,12 @@ ApplicationWindow {
         Accessible.checkable: choice
         Accessible.checked: choice && highlighted
         focusPolicy: Qt.NoFocus
-        padding: 10
-        leftPadding: 16
-        rightPadding: 16
+        padding: 0
+        implicitHeight: Math.ceil(fontMetrics.height) + (win.low ? 12 : 18)
+        topInset: 0
+        bottomInset: 0
+        leftPadding: win.tiny ? 10 : 16
+        rightPadding: win.tiny ? 10 : 16
         font.pixelSize: win.font.pixelSize
         font.capitalization: Font.MixedCase
         background: Rectangle {
@@ -148,7 +155,9 @@ ApplicationWindow {
         id: swatch
         required property string ink
         required property string label
-        readonly property bool chosen: Qt.colorEqual(backend.color, ink)
+        property color current: backend.color
+        readonly property bool chosen: Qt.colorEqual(current, ink)
+        signal picked()
         implicitWidth: 26
         implicitHeight: 26
         radius: 13
@@ -159,12 +168,52 @@ ApplicationWindow {
         Accessible.name: label
         Accessible.checkable: true
         Accessible.checked: chosen
-        Accessible.onPressAction: backend.color = ink
+        Accessible.onPressAction: picked()
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: backend.color = swatch.ink
+            onClicked: swatch.picked()
         }
+    }
+
+    component HexField: TextField {
+        id: hexField
+        required property color current
+        signal picked(string value)
+        // Hex colors read left to right in every language.
+        LayoutMirroring.enabled: false
+        Layout.preferredWidth: theme.textSize * 8
+        Layout.preferredHeight: Math.max(win.low ? 32 : 40, Math.ceil(contentHeight) + (win.low ? 12 : 20))
+        topPadding: 0
+        bottomPadding: 0
+        verticalAlignment: TextInput.AlignVCenter
+        font.family: "monospace"
+        font.pixelSize: win.font.pixelSize
+        maximumLength: 7
+        // Three digits are also the start of six, so they wait for Enter.
+        readonly property bool whole: /^#?[0-9a-fA-F]{6}$/.test(text)
+        readonly property bool brief: /^#?[0-9a-fA-F]{3}$/.test(text)
+        validator: RegularExpressionValidator { regularExpression: /#?[0-9a-fA-F]{0,6}/ }
+        color: whole || brief ? theme.foreground : theme.colors.red
+        // Written only when it says another color, so correcting one digit
+        // doesn't move the cursor.
+        function show() {
+            const typed = (text.startsWith("#") ? text : "#" + text).toLowerCase()
+            if (typed !== current.toString()) text = current.toString()
+        }
+        function leave() {
+            if (brief) picked("#" + text.replace("#", "").replace(/./g, "$&$&"))
+            win.editor.take()
+        }
+        Component.onCompleted: show()
+        onCurrentChanged: show()
+        // The binding above may not have caught up with the text yet.
+        onTextEdited: if (/^#?[0-9a-fA-F]{6}$/.test(text)) picked(text.startsWith("#") ? text : "#" + text)
+        // Leaving puts the color back over half a value.
+        onActiveFocusChanged: activeFocus ? selectAll() : show()
+        Keys.onReturnPressed: leave()
+        Keys.onEnterPressed: leave()
+        Keys.onEscapePressed: win.editor.take()
     }
 
     Item {
@@ -174,8 +223,8 @@ ApplicationWindow {
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 16
-            spacing: 10
+            anchors.margins: win.low || win.narrow ? 8 : 16
+            spacing: win.low ? 6 : 10
 
             // The preview, on the paper the copy will be seen on: its own
             // background, or a checkered one when it has none.
@@ -199,40 +248,39 @@ ApplicationWindow {
                 Flickable {
                     id: scroller
                     objectName: "scroller"
+                    readonly property int room: win.low ? 16 : 48
                     anchors.fill: parent
-                    contentWidth: Math.max(width, preview.width + 48)
-                    contentHeight: Math.max(height, preview.height + 48)
+                    contentWidth: Math.max(width, preview.width + scroller.room)
+                    contentHeight: Math.max(height, preview.height + scroller.room)
                     boundsBehavior: Flickable.StopAtBounds
                     clip: true
-                    // At the end, where the typing usually is, it stays there
-                    // as the equation grows.
-                    property bool atRight: true
-                    property bool atBottom: true
+                    // What the cursor is at stays in sight, as near as its place in
+                    // the source tells: its row, and how far along that it is.
                     function follow() {
-                        contentX = atRight ? contentWidth - width : Math.min(contentX, contentWidth - width)
-                        contentY = atBottom ? contentHeight - height : Math.min(contentY, contentHeight - height)
+                        const text = win.editor.text, at = win.editor.field.cursorPosition
+                        const mark = backend.latex ? "\\\\" : "\\\n"
+                        const rows = text.split(mark), row = text.slice(0, at).split(mark).length - 1
+                        const before = text.slice(0, at).split(mark).pop().length
+                        contentX = (contentWidth - width) * Math.min(1, before / Math.max(1, rows[row].replace(/\s+$/, "").length))
+                        contentY = (contentHeight - height) * (rows.length > 1 ? row / (rows.length - 1) : at / Math.max(1, text.length))
                     }
                     function scroll(x, y) {
                         contentX = Math.max(0, Math.min(contentWidth - width, contentX + x))
                         contentY = Math.max(0, Math.min(contentHeight - height, contentY + y))
-                        settle()
                     }
-                    function settle() {
-                        atRight = contentX >= contentWidth - width - 1
-                        atBottom = contentY >= contentHeight - height - 1
+                    Connections {
+                        target: win.editor.field
+                        function onCursorPositionChanged() { scroller.follow() }
                     }
-                    onMovementEnded: settle()
                     onContentWidthChanged: follow()
                     onContentHeightChanged: follow()
                     onWidthChanged: follow()
                     onHeightChanged: follow()
                     ScrollBar.horizontal: ScrollBar {
                         policy: scroller.contentWidth > scroller.width ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                        onPressedChanged: if (!pressed) scroller.settle()
                     }
                     ScrollBar.vertical: ScrollBar {
                         policy: scroller.contentHeight > scroller.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                        onPressedChanged: if (!pressed) scroller.settle()
                     }
 
                     // A plain wheel goes along an equation that is only wide.
@@ -245,12 +293,12 @@ ApplicationWindow {
                     Image {
                         id: preview
                         objectName: "preview"
-                        // A comfortable reading size, or down to half of it for an
-                        // equation that wouldn't fit.
-                        readonly property real fit: Math.max(backend.previewScale / 2,
+                        // A comfortable reading size, or down to the smallest that
+                        // reads for an equation that wouldn't fit.
+                        readonly property real fit: Math.max(backend.previewScale * 0.3,
                                                              Math.min(backend.previewScale,
-                                                                      (paper.width - 48) / Math.max(1, implicitWidth),
-                                                                      (paper.height - 48) / Math.max(1, implicitHeight)))
+                                                                      (paper.width - scroller.room) / Math.max(1, implicitWidth),
+                                                                      (paper.height - scroller.room) / Math.max(1, implicitHeight)))
                         x: (scroller.contentWidth - width) / 2
                         y: (scroller.contentHeight - height) / 2
                         width: implicitWidth * fit
@@ -274,81 +322,104 @@ ApplicationWindow {
                 }
             }
 
-            RowLayout {
+            GridLayout {
                 id: looks
                 Layout.fillWidth: true
-                spacing: 8
+                // The background goes below when it doesn't fit beside.
+                columns: languages.implicitWidth + inks.implicitWidth + papers.implicitWidth + 60 > win.width ? 2 : 3
+                columnSpacing: win.narrow ? 8 : 16
+                rowSpacing: 6
 
-                Action {
-                    objectName: "latex"
-                    text: "LaTeX"
-                    choice: true
-                    highlighted: backend.latex
-                    onClicked: backend.latex = true
-                }
-                Action {
-                    objectName: "typst"
-                    text: "Typst"
-                    choice: true
-                    highlighted: !backend.latex
-                    onClicked: backend.latex = false
-                }
-                Item { Layout.fillWidth: true }
-                Label { text: qsTr("Color") }
-                Swatch { objectName: "black"; ink: "#000000"; label: qsTr("Black") }
-                Swatch { objectName: "white"; ink: "#ffffff"; label: qsTr("White") }
-                TextField {
-                    id: hex
-                    objectName: "hex"
-                    // Hex colors read left to right in every language.
-                    LayoutMirroring.enabled: false
-                    Layout.preferredWidth: theme.textSize * 8
-                    Layout.preferredHeight: Math.max(40, Math.ceil(contentHeight) + 20)
-                    topPadding: 0
-                    bottomPadding: 0
-                    verticalAlignment: TextInput.AlignVCenter
-                    font.family: "monospace"
-                    font.pixelSize: win.font.pixelSize
-                    maximumLength: 7
-                    validator: RegularExpressionValidator { regularExpression: /#?[0-9a-fA-F]{6}/ }
-                    Accessible.name: qsTr("Color")
-                    color: acceptableInput ? theme.foreground : theme.colors.red
-                    // Written only when it says another color, so correcting
-                    // one digit doesn't move the cursor.
-                    function show() {
-                        const typed = (text.startsWith("#") ? text : "#" + text).toLowerCase()
-                        if (typed !== backend.color.toString()) text = backend.color.toString()
+                RowLayout {
+                    id: languages
+                    spacing: 8
+                    Layout.fillWidth: true
+
+                    Action {
+                        objectName: "latex"
+                        text: "LaTeX"
+                        choice: true
+                        highlighted: backend.latex
+                        onClicked: backend.latex = true
                     }
-                    Component.onCompleted: show()
-                    Connections {
-                        target: backend
-                        function onLookChanged() { hex.show() }
+                    Action {
+                        objectName: "typst"
+                        text: "Typst"
+                        choice: true
+                        highlighted: !backend.latex
+                        onClicked: backend.latex = false
                     }
-                    onTextEdited: if (acceptableInput) backend.color = text.startsWith("#") ? text : "#" + text
-                    onActiveFocusChanged: activeFocus ? selectAll() : show()
-                    // Leaving puts the color back over half a value.
-                    Keys.onReturnPressed: win.editor.take()
-                    Keys.onEnterPressed: win.editor.take()
-                    Keys.onEscapePressed: win.editor.take()
-                    KeyNavigation.tab: win.editor.field
-                    KeyNavigation.backtab: win.editor.field
+                    Item { Layout.fillWidth: true }
                 }
-                CheckBox {
-                    objectName: "transparent"
-                    text: qsTr("Transparent")
-                    focusPolicy: Qt.NoFocus
-                    font.pixelSize: win.font.pixelSize
-                    checked: backend.transparent
-                    onToggled: {
-                        backend.transparent = checked
-                        checked = Qt.binding(() => backend.transparent)
+                RowLayout {
+                    id: inks
+                    spacing: 8
+
+                    Label { visible: !win.narrow; text: qsTr("Color") }
+                    Swatch { objectName: "black"; ink: "#000000"; label: qsTr("Black"); onPicked: backend.color = ink }
+                    Swatch { objectName: "white"; ink: "#ffffff"; label: qsTr("White"); onPicked: backend.color = ink }
+                    HexField {
+                        id: hex
+                        objectName: "hex"
+                        visible: !win.tiny
+                        current: backend.color
+                        Accessible.name: qsTr("Color")
+                        onPicked: value => backend.color = value
+                        KeyNavigation.tab: paperHex.visible ? paperHex : win.editor.field
+                        KeyNavigation.backtab: win.editor.field
+                    }
+                }
+                RowLayout {
+                    id: papers
+                    spacing: 8
+                    Layout.columnSpan: looks.columns === 2 ? 2 : 1
+                    Layout.alignment: Qt.AlignRight
+
+                    CheckBox {
+                        objectName: "transparent"
+                        text: qsTr("Transparent")
+                        focusPolicy: Qt.NoFocus
+                        topPadding: 0
+                        bottomPadding: 0
+                        font.pixelSize: win.font.pixelSize
+                        checked: backend.transparent
+                        onToggled: {
+                            backend.transparent = checked
+                            checked = Qt.binding(() => backend.transparent)
+                        }
+                    }
+                    Swatch {
+                        objectName: "blackFill"
+                        visible: !backend.transparent
+                        ink: "#000000"
+                        current: backend.fill
+                        label: qsTr("Black background")
+                        onPicked: backend.fill = ink
+                    }
+                    Swatch {
+                        objectName: "whiteFill"
+                        visible: !backend.transparent
+                        ink: "#ffffff"
+                        current: backend.fill
+                        label: qsTr("White background")
+                        onPicked: backend.fill = ink
+                    }
+                    HexField {
+                        id: paperHex
+                        objectName: "fillHex"
+                        visible: !backend.transparent && !win.tiny
+                        current: backend.fill
+                        Accessible.name: qsTr("Background color")
+                        onPicked: value => backend.fill = value
+                        KeyNavigation.tab: win.editor.field
+                        KeyNavigation.backtab: hex
                     }
                 }
             }
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(110, win.height * 0.22)
+                Layout.preferredHeight: Math.round(win.low ? Math.max(theme.textSize * 5, win.height * 0.2) : Math.max(110, win.height * 0.22))
                 radius: theme.radius
                 color: theme.colors.lighter_background || theme.background
                 border.color: win.editor.activeFocus ? theme.accent : theme.colors.selection
@@ -370,9 +441,11 @@ ApplicationWindow {
                 }
             }
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                columns: win.narrow ? 2 : 3
+                columnSpacing: 8
+                rowSpacing: 6
 
                 // The mark is red rather than the text, which few themes' red
                 // leaves readable.
@@ -381,13 +454,15 @@ ApplicationWindow {
                     Layout.preferredWidth: 4
                     Layout.preferredHeight: status.height
                     radius: Math.min(2, theme.radius)
-                    color: theme.colors.red
-                    visible: win.copied === "failed" || (win.copied === "" && backend.error !== "")
+                    color: win.copied === "failed" || backend.error !== "" ? theme.colors.red : theme.colors.yellow || theme.accent
+                    visible: win.copied === "failed" || (win.copied === "" && (backend.error !== "" || backend.notice !== ""))
                 }
                 Label {
                     id: status
                     objectName: "status"
                     Layout.fillWidth: true
+                    // In a small window the hint isn't worth a row.
+                    visible: !win.narrow || win.copied !== "" || backend.error !== "" || backend.notice !== ""
                     // Room for two lines always, so an error moves nothing.
                     Layout.preferredHeight: Math.ceil(fontMetrics.height) * 2
                     // Mirroring flips it, so an English error still starts at
@@ -413,7 +488,10 @@ ApplicationWindow {
                 RowLayout {
                     id: copies
                     spacing: 8
+                    Layout.columnSpan: win.narrow ? 2 : 1
+                    Layout.fillWidth: win.narrow
 
+                    Item { visible: win.narrow; Layout.fillWidth: true }
                     Action {
                         objectName: "copySource"
                         text: qsTr("Copy source")
@@ -422,13 +500,15 @@ ApplicationWindow {
                     }
                     Action {
                         objectName: "copySvg"
-                        text: qsTr("Copy SVG")
+                        text: win.tiny ? "SVG" : qsTr("Copy SVG")
+                        Accessible.name: qsTr("Copy SVG")
                         enabled: backend.canCopy
                         onClicked: backend.copySvg()
                     }
                     Action {
                         objectName: "copyPng"
-                        text: qsTr("Copy PNG")
+                        text: win.tiny ? "PNG" : qsTr("Copy PNG")
+                        Accessible.name: qsTr("Copy PNG")
                         highlighted: true
                         enabled: backend.canCopy
                         onClicked: backend.copyPng()
@@ -445,7 +525,9 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
-        padding: 24
+        padding: win.low || win.narrow ? 12 : 24
+        width: Math.min(implicitWidth, win.width - 16)
+        height: Math.min(implicitHeight, win.height - 16)
         onClosed: win.editor.take()
         // Material's own veil over a dark window is a bright one.
         Overlay.modal: Rectangle { color: "#80000000" }
@@ -455,36 +537,46 @@ ApplicationWindow {
             radius: theme.radius
         }
 
-        ColumnLayout {
-            spacing: 8
-            // A popup is not an Item and doesn't inherit the window's
-            // mirroring, so its content opts in.
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
+        contentItem: Flickable {
+            implicitWidth: shortcuts.implicitWidth
+            implicitHeight: shortcuts.implicitHeight
+            contentWidth: shortcuts.implicitWidth
+            contentHeight: shortcuts.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
 
-            Repeater {
-                model: [
-                    { keys: "Ctrl+P", action: qsTr("Copy PNG") },
-                    { keys: "Ctrl+G", action: qsTr("Copy SVG") },
-                    { keys: "Ctrl+Shift+C", action: qsTr("Copy source") },
-                    { keys: "Ctrl+L", action: qsTr("Switch between LaTeX and Typst") },
-                    { keys: "Ctrl+I", action: qsTr("Switch between black and white") },
-                    { keys: "Ctrl+T", action: qsTr("Transparent or filled background") },
-                    { keys: "Alt+\u2190\u2191\u2193\u2192", action: qsTr("Scroll a large equation") },
-                    { keys: "F1, Ctrl+?", action: qsTr("Show or hide the shortcuts") },
-                    { keys: "Ctrl+Q, Ctrl+W", action: qsTr("Quit") }
-                ]
-                delegate: RowLayout {
-                    required property var modelData
-                    spacing: 24
+            ColumnLayout {
+                id: shortcuts
+                spacing: 8
+                // A popup is not an Item and doesn't inherit the window's
+                // mirroring, so its content opts in.
+                LayoutMirroring.enabled: win.rightToLeft
+                LayoutMirroring.childrenInherit: true
 
-                    Label {
-                        Layout.preferredWidth: theme.textSize * 11
-                        text: modelData.keys
-                        color: theme.accent
-                        font.bold: true
+                Repeater {
+                    model: [
+                        { keys: "Ctrl+P", action: qsTr("Copy PNG") },
+                        { keys: "Ctrl+G", action: qsTr("Copy SVG") },
+                        { keys: "Ctrl+Shift+C", action: qsTr("Copy source") },
+                        { keys: "Ctrl+L", action: qsTr("Switch between LaTeX and Typst") },
+                        { keys: "Ctrl+I", action: qsTr("Switch between black and white") },
+                        { keys: "Ctrl+T", action: qsTr("Transparent or filled background") },
+                        { keys: "Alt+\u2190\u2191\u2193\u2192", action: qsTr("Scroll a large equation") },
+                        { keys: "F1, Ctrl+?", action: qsTr("Show or hide the shortcuts") },
+                        { keys: "Ctrl+Q, Ctrl+W", action: qsTr("Quit") }
+                    ]
+                    delegate: RowLayout {
+                        required property var modelData
+                        spacing: 24
+
+                        Label {
+                            Layout.preferredWidth: theme.textSize * 11
+                            text: modelData.keys
+                            color: theme.accent
+                            font.bold: true
+                        }
+                        Label { text: modelData.action }
                     }
-                    Label { text: modelData.action }
                 }
             }
         }

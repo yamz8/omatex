@@ -16,4 +16,15 @@ struct Prepared {
 
 Prepared prepare(const QString &source);
 
+// The first mistake that LaTeX would stop at but MiTeX draws something for,
+// which could pass for what was meant.
+struct Mistake {
+    enum Kind { None, DoubleSuperscript, DoubleSubscript, Unclosed, Unopened, WrongEnd, StrayAmpersand, Comment };
+    Kind kind = None;
+    // The brace or environment it is about.
+    QString what;
+};
+
+Mistake mistake(const QString &source);
+
 } // namespace Latex

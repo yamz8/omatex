@@ -9,6 +9,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QtEndian>
 #include <algorithm>
 #include <sys/resource.h>
 
@@ -46,6 +47,29 @@ QString firstError(const QString &output) {
     if (message.startsWith("error: "))
         message.remove(0, 7);
     return message;
+}
+
+// Typst leaves the resolution out, and apps then take a PNG for a screen's 96
+// pixels to the inch and paste it six times too large.
+QByteArray withResolution(const QByteArray &png, int pixelsPerInch) {
+    // The signature and the header chunk, which this one must follow.
+    constexpr int start = 33;
+    if (png.size() < start)
+        return png;
+    auto number = [](quint32 value) {
+        QByteArray bytes(4, 0);
+        qToBigEndian(value, bytes.data());
+        return bytes;
+    };
+    const quint32 perMeter = qRound(pixelsPerInch / 0.0254);
+    const QByteArray chunk = "pHYs" + number(perMeter) + number(perMeter) + QByteArray(1, 1);
+    quint32 crc = 0xFFFFFFFF;
+    for (const char byte : chunk) {
+        crc ^= quint8(byte);
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ (crc & 1 ? 0xEDB88320 : 0);
+    }
+    return png.left(start) + number(chunk.size() - 4) + chunk + number(~crc) + png.mid(start);
 }
 
 } // namespace
@@ -168,14 +192,15 @@ void Renderer::render(const Equation &equation, Format format, const Callback &d
         else
             done({{}, Failure::MissingTypst, {}});
     });
-    connect(process, &QProcess::finished, this, [process, done](int code, QProcess::ExitStatus status) {
+    connect(process, &QProcess::finished, this, [process, done, format, pixelsPerInch](int code, QProcess::ExitStatus status) {
         process->deleteLater();
         if (process->property("timedOut").toBool())
             done({{}, Failure::TimedOut, {}});
         else if (code != 0 || status != QProcess::NormalExit)
             done({{}, Failure::Rejected, firstError(QString::fromUtf8(process->readAllStandardError()))});
         else
-            done({process->readAllStandardOutput(), Failure::None, {}});
+            done({format == Format::Png ? withResolution(process->readAllStandardOutput(), pixelsPerInch)
+                                        : process->readAllStandardOutput(), Failure::None, {}});
     });
     QStringList arguments{"compile", "--root", m_root->path(), "--diagnostic-format", "short", "--format",
                           format == Format::Svg ? "svg" : "png", "--ppi", QString::number(pixelsPerInch)};

@@ -1,5 +1,14 @@
 {
+  "Background color": "Background color",
   "Black": "Black",
+  "Black background": "Black background",
+  "Check this: %1 closes nothing": "Check this: %1 closes nothing",
+  "Check this: %1 is never closed": "Check this: %1 is never closed",
+  "Check this: & only works inside an environment such as %1": "Check this: & only works inside an environment such as %1",
+  "Check this: everything after % is left out. For a percent sign, type %1": "Check this: everything after % is left out. For a percent sign, type %1",
+  "Check this: these don't match: %1": "Check this: these don't match: %1",
+  "Check this: two subscripts in a row. Use braces, as in %1": "Check this: two subscripts in a row. Use braces, as in %1",
+  "Check this: two superscripts in a row. Use braces, as in %1": "Check this: two superscripts in a row. Use braces, as in %1",
   "Color": "Color",
   "Copied as PNG": "Copied as PNG",
   "Copied as SVG": "Copied as SVG",
@@ -24,5 +33,6 @@
   "Type an equation below": "Type an equation below",
   "Typst can't run: %1": "Typst can't run: %1",
   "Typst is not installed. Install it with: %1": "Typst is not installed. Install it with: %1",
-  "White": "White"
+  "White": "White",
+  "White background": "White background"
 }

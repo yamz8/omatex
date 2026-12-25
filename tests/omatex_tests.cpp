@@ -350,14 +350,65 @@ private slots:
         QTEST(Latex::prepare(source).source, "rewritten");
     }
 
+    void latexNoticesMistakes_data() {
+        using M = Latex::Mistake;
+        QTest::addColumn<QString>("source");
+        QTest::addColumn<int>("kind");
+        const struct { const char *source; M::Kind kind; } cases[] = {
+            {"x^2^3", M::DoubleSuperscript}, {"x_1^2_3", M::DoubleSubscript}, {"x^{2}^{3}", M::DoubleSuperscript},
+            {"x^2'", M::DoubleSuperscript}, {"\\frac{1}{2", M::Unclosed}, {"a}", M::Unopened},
+            {"\\begin{pmatrix} a & b", M::Unclosed}, {"\\begin{pmatrix} a \\end{bmatrix}", M::WrongEnd},
+            {"\\end{align}", M::Unopened}, {"a & b", M::StrayAmpersand}, {"50% of x", M::Comment}, {"\\text{a", M::Unclosed},
+            {"x^\\frac{1}{2}^3", M::DoubleSuperscript},
+            {"{x^2}^3 + x^{2^3} + x_1^2 + x'^2 + f''(x)^2", M::None}, {"x^{2}{y}^3 x^\\alpha y^2", M::None},
+            {"x^\\mathrm{T} A^2 \\sum_{i=1}^n x_i^2", M::None}, {"\\text{R&D 5^2^2} \\{ a \\} \\& \\%", M::None},
+            {"\\begin{align} a &= b^2 \\\\ c &= d^2 \\end{align}^2", M::None}, {"x % a } comment\n + y", M::None},
+            {"\\left( x \\right)^2 \\sqrt[3]{x}^2 \\int_0^1", M::None}, {"\\newcommand{\\a}[1]{#1^2} \\a{x}^2", M::None}, {"", M::None}, {"\\", M::None}};
+        for (const auto &c : cases)
+            QTest::newRow(c.source) << QString(c.source) << int(c.kind);
+    }
+
+    void latexNoticesMistakes() {
+        QFETCH(QString, source);
+        QTEST(int(Latex::mistake(source).kind), "kind");
+    }
+
+    void pngSaysHowLargeItIs() {
+        Renderer renderer;
+        const auto png = render(renderer, {"x", true, Qt::black, {}});
+        const QImage image = QImage::fromData(png.data, "PNG");
+        QCOMPARE(image.dotsPerMeterX(), 23622);
+        QCOMPARE(image.dotsPerMeterY(), 23622);
+        // The place and checksum of the chunk, which Qt forgives.
+        QCOMPARE(png.data.mid(33).left(21), QByteArray::fromHex("000000097048597300005c4600005c460114944341"));
+    }
+
+    void backgroundIsPicked() {
+        QTemporaryDir dir;
+        const QString state = dir.path() + "/state.json", typst = fakeTypst(dir.path(), "exec cat\n");
+        {
+            Backend backend(nullptr, state, typst);
+            backend.setColor(QColor("#e4572e"));
+            backend.setFill(Qt::white);
+            QVERIFY(!backend.transparent());
+        }
+        Backend backend(nullptr, state, typst);
+        QCOMPARE(backend.fill(), QColor(Qt::white));
+        // White on white would show nothing.
+        backend.setColor(Qt::white);
+        QCOMPARE(backend.fill(), QColor(Qt::black));
+    }
+
     void latexSurvivesAnything() {
         QElapsedTimer timer;
         timer.start();
         const QString begin = "\\begin{align}";
         for (const QString &source : {QString(20000, '{'), QString(20000, '{') + QString(20000, '}'), begin.repeated(2000),
                                       QString("\\"), QString("\\begin"), QString("\\color"), QString("\\def"), QString("\\left"),
-                                      QString("\\begin{array}{*{50}{*{50}{*{50}{c}}}}a\\end{array}")})
+                                      QString("\\begin{array}{*{50}{*{50}{*{50}{c}}}}a\\end{array}")}) {
             Latex::prepare(source);
+            Latex::mistake(source);
+        }
         // Every edit runs it, on the thread that draws the window.
         QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
     }
@@ -958,11 +1009,30 @@ private slots:
         // Too large to read when it fits, it scrolls, from its end.
         backend.setSource(QString("x+").repeated(250) + "y");
         auto *scroller = item(window->contentItem(), "scroller");
+        editor->setProperty("cursorPosition", 501);
         QTRY_VERIFY_WITH_TIMEOUT(scroller->property("contentWidth").toReal() > scroller->width() * 2, 10000);
         const qreal end = scroller->property("contentWidth").toReal() - scroller->width();
         QCOMPARE(scroller->property("contentX").toReal(), end);
         QTest::keyClick(window, Qt::Key_Left, Qt::AltModifier);
         QCOMPARE(scroller->property("contentX").toReal(), end - 120);
+        // Editing the start shows the start.
+        QTest::keyClick(window, Qt::Key_Home, Qt::ControlModifier);
+        QCOMPARE(scroller->property("contentX").toReal(), 0.0);
+        // Whatever tile the desktop gives it, everything stays inside.
+        const QSize before = window->size();
+        backend.setTransparent(false);
+        for (const QSize &size : {QSize(1200, 300), QSize(600, 308), QSize(500, 620), QSize(292, 308), QSize(292, 640)}) {
+            window->resize(size);
+            QTest::qWait(150);
+            for (const char *name : {"latex", "white", "transparent", "whiteFill", "copySource", "copyPng", "editor", "scroller"}) {
+                auto *part = item(window->contentItem(), name);
+                const QRectF at = part->mapRectToScene(QRectF(0, 0, part->width(), std::min(part->height(), 20.0)));
+                QVERIFY2(QRectF(QPointF(), size).contains(at), qPrintable(QString("%1 at %2x%3").arg(name).arg(size.width()).arg(size.height())));
+            }
+            QVERIFY2(scroller->height() >= 80, qPrintable(QString("%1 at %2x%3").arg(scroller->height()).arg(size.width()).arg(size.height())));
+        }
+        window->resize(before);
+        backend.setTransparent(true);
         backend.setSource("x");
         QTRY_COMPARE_WITH_TIMEOUT(scroller->property("contentWidth").toReal(), scroller->width(), 10000);
         QCOMPARE(scroller->property("contentX").toReal(), 0.0);

@@ -535,6 +535,10 @@ QString Rewriter::converted(const QString &s) {
                 spec = hex;
             }
             out += "\\" + name + "[" + model + "]{" + spec + "}";
+        } else if (name == "usepackage" || name == "documentclass") {
+            group(s, i, &inner, '[');
+            group(s, i, &inner);
+            leftOut << "\\" + name;
         } else if (name == "definecolor") {
             QString defined, model, spec;
             if (!group(s, i, &defined) || !group(s, i, &model) || !group(s, i, &spec))
@@ -599,6 +603,127 @@ QString Rewriter::converted(const QString &s) {
 }
 
 } // namespace
+
+Latex::Mistake Latex::mistake(const QString &source) {
+    static const QSet<QString> texts{"text", "mbox", "textbf", "textit", "textrm", "textsf", "texttt", "textnormal", "tag"};
+    // What is open, outermost first: a brace, or an environment by its name.
+    // Each has its own base for scripts.
+    struct Open { QString what; bool super = false, sub = false, ofScript = false; };
+    QList<Open> open{{}};
+    // Set by ^ and _, whose argument is not a new base.
+    bool script = false;
+    // The argument was a command, whose own arguments follow.
+    bool scriptCommand = false;
+    auto based = [&] {
+        if (script)
+            script = false;
+        else
+            open.last().super = open.last().sub = false;
+        scriptCommand = false;
+    };
+    auto environmentName = [&source](qsizetype &i) {
+        const qsizetype end = source.indexOf('}', i);
+        if (i >= source.size() || source[i] != '{' || end < 0)
+            return QString();
+        const QString name = source.mid(i + 1, end - i - 1);
+        i = end + 1;
+        return name;
+    };
+    for (qsizetype i = 0; i < source.size();) {
+        const QChar c = source[i];
+        if (c == '%') {
+            // 50% of x, rather than a comment.
+            const qsizetype end = source.indexOf('\n', i);
+            const QString rest = source.mid(i + 1, end < 0 ? -1 : end - i - 1).trimmed();
+            if (i > 0 && source[i - 1].isDigit() && !rest.isEmpty())
+                return {Mistake::Comment, rest};
+            i = end < 0 ? source.size() : end;
+        } else if (c == '{') {
+            if (!scriptCommand)
+                based();
+            open << Open{"{", false, false, scriptCommand};
+            scriptCommand = script = false;
+            ++i;
+        } else if (c == '}') {
+            if (open.size() == 1)
+                return {Mistake::Unopened, "}"};
+            if (open.last().what != "{")
+                return {Mistake::Unclosed, "\\begin{" + open.last().what + "}"};
+            // Only another group could still belong to a script's command.
+            const bool ofScript = open.takeLast().ofScript;
+            script = false;
+            ++i;
+            qsizetype next = i;
+            while (next < source.size() && source[next].isSpace())
+                ++next;
+            scriptCommand = next < source.size() && source[next] == '{' && ofScript;
+        } else if (c == '^' || c == '_') {
+            bool &taken = c == '^' ? open.last().super : open.last().sub;
+            if (taken)
+                return {c == '^' ? Mistake::DoubleSuperscript : Mistake::DoubleSubscript, {}};
+            taken = true;
+            script = true;
+            scriptCommand = false;
+            ++i;
+        } else if (c == '\'') {
+            // x'^2 is fine and x^2' is not.
+            if (open.last().super && !script)
+                return {Mistake::DoubleSuperscript, {}};
+            script = false;
+            ++i;
+        } else if (c == '&') {
+            const bool inside = std::any_of(open.begin(), open.end(), [](const Open &o) { return o.what.size() > 1; });
+            if (!inside)
+                return {Mistake::StrayAmpersand, {}};
+            based();
+            ++i;
+        } else if (c == '\\') {
+            const qsizetype start = ++i;
+            while (i < source.size() && source[i].unicode() < 128 && source[i].isLetter())
+                ++i;
+            if (i == start && i < source.size())
+                ++i;
+            const QString name = source.mid(start, i - start);
+            const bool wasScript = script;
+            based();
+            scriptCommand = wasScript;
+            if (name == "begin") {
+                open << Open{environmentName(i)};
+            } else if (name == "end") {
+                const QString ended = environmentName(i);
+                if (open.size() == 1)
+                    return {Mistake::Unopened, "\\end{" + ended + "}"};
+                if (open.last().what == "{")
+                    return {Mistake::Unclosed, "{"};
+                if (open.last().what != ended)
+                    return {Mistake::WrongEnd, "\\begin{" + open.last().what + "} \\end{" + ended + "}"};
+                open.removeLast();
+            } else if (texts.contains(name) && i < source.size() && source[i] == '{') {
+                // Text has signs of its own; only its braces matter.
+                int depth = 0;
+                for (; i < source.size(); ++i) {
+                    if (source[i] == '\\')
+                        ++i;
+                    else if (source[i] == '{')
+                        ++depth;
+                    else if (source[i] == '}' && --depth == 0)
+                        break;
+                }
+                if (i >= source.size())
+                    return {Mistake::Unclosed, "{"};
+                ++i;
+                scriptCommand = false;
+            }
+        } else {
+            if (!c.isSpace())
+                based();
+            ++i;
+        }
+    }
+    if (open.size() > 1)
+        return {Mistake::Unclosed, open.last().what == "{" ? QString("{") : "\\begin{" + open.last().what + "}"};
+    return {};
+}
 
 Latex::Prepared Latex::prepare(const QString &source) {
     Rewriter rewriter;

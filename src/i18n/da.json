@@ -1,5 +1,14 @@
 {
+  "Background color": "Baggrundsfarve",
   "Black": "Sort",
+  "Black background": "Sort baggrund",
+  "Check this: %1 closes nothing": "Tjek dette: %1 lukker ingenting",
+  "Check this: %1 is never closed": "Tjek dette: %1 bliver aldrig lukket",
+  "Check this: & only works inside an environment such as %1": "Tjek dette: & virker kun i et miljø som %1",
+  "Check this: everything after % is left out. For a percent sign, type %1": "Tjek dette: alt efter % udelades. Skriv %1 for et procenttegn",
+  "Check this: these don't match: %1": "Tjek dette: disse passer ikke sammen: %1",
+  "Check this: two subscripts in a row. Use braces, as in %1": "Tjek dette: to sænkede tegn i træk. Brug klammer, som i %1",
+  "Check this: two superscripts in a row. Use braces, as in %1": "Tjek dette: to hævede tegn i træk. Brug klammer, som i %1",
   "Color": "Farve",
   "Copied as PNG": "Kopieret som PNG",
   "Copied as SVG": "Kopieret som SVG",
@@ -24,5 +33,6 @@
   "Type an equation below": "Skriv en ligning nedenfor",
   "Typst can't run: %1": "Typst kan ikke køre: %1",
   "Typst is not installed. Install it with: %1": "Typst er ikke installeret. Installér det med: %1",
-  "White": "Hvid"
+  "White": "Hvid",
+  "White background": "Hvid baggrund"
 }
