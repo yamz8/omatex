@@ -20,7 +20,7 @@ ApplicationWindow {
     font.pixelSize: theme.textSize + 2
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // What was just copied, for a moment: "source", "svg", "png" or "".
+    // What was just copied, for a moment: "source", "svg", "png", "failed" or "".
     property string copied: ""
 
     // Closing the last window ends the app, except while it still holds the
@@ -40,6 +40,7 @@ ApplicationWindow {
     Connections {
         target: backend
         function onCopied(what) { win.copied = what; copiedTimer.restart() }
+        function onCopyFailed() { win.copied = "failed"; copiedTimer.restart() }
         function onSourceChanged() { if (editor.text !== backend.source) editor.text = backend.source }
     }
 
@@ -269,11 +270,13 @@ ApplicationWindow {
                     maximumLineCount: 2
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    color: backend.error !== "" ? theme.colors.red : theme.foreground
+                    color: backend.error !== "" || win.copied === "failed" ? theme.colors.red : theme.foreground
                     text: backend.error !== "" ? backend.error
                         : win.copied === "source" ? qsTr("Copied the source")
                         : win.copied === "svg" ? qsTr("Copied as SVG")
                         : win.copied === "png" ? qsTr("Copied as PNG")
+                        : win.copied === "failed" ? qsTr("The equation couldn't be copied")
+                        : backend.notice !== "" ? backend.notice
                         : qsTr("F1 shows the shortcuts")
                     FontMetrics { id: fontMetrics; font: win.font }
                 }

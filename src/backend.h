@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QEventLoopLocker>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <memory>
 
@@ -22,6 +23,8 @@ class Backend : public QObject {
     Q_PROPERTY(QColor paper READ paper NOTIFY lookChanged)
     Q_PROPERTY(QString preview READ preview NOTIFY previewChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    // Trouble with the saved equation, which is no reason not to copy.
+    Q_PROPERTY(QString notice READ notice NOTIFY errorChanged)
     Q_PROPERTY(bool canCopy READ canCopy NOTIFY canCopyChanged)
 
 public:
@@ -40,7 +43,10 @@ public:
     QColor paper() const;
     QString preview() const { return m_preview; }
     QString error() const;
-    bool canCopy() const { return !source().trimmed().isEmpty() && m_failure == Renderer::Failure::None; }
+    QString notice() const;
+    // Only a mistake in the equation rules a copy out: a missing or slow
+    // Typst is worth another try.
+    bool canCopy() const { return !source().trimmed().isEmpty() && m_failure != Renderer::Failure::Rejected; }
 
     // Whether the app has to outlive its window for the last copy to paste.
     bool holdsClipboard() const { return m_clipboardLock != nullptr; }
@@ -58,10 +64,12 @@ signals:
     void canCopyChanged();
     // "source", "svg" or "png" reached the clipboard.
     void copied(const QString &what);
+    // A copy failed for an equation that has been edited since.
+    void copyFailed();
 
 private:
     Renderer::Equation equation() const;
-    void edited();
+    void edited(const QString &field);
     void refresh();
     void setFailure(Renderer::Failure failure, const QString &message = {});
     void copyImage(Renderer::Format format);
@@ -79,12 +87,19 @@ private:
     Renderer m_renderer;
     QTimer m_refresh;
     QTimer m_save;
-    bool m_unsaved = false;
+    // The fields edited here since the last save.
+    QSet<QString> m_unsaved;
+    bool m_saveFailed = false;
+    QString m_keptAside;
     bool m_rendering = false;
     bool m_renderAgain = false;
     QString m_preview;
     Renderer::Failure m_failure = Renderer::Failure::None;
     QString m_message;
     bool m_copying = false;
+    // Which copy was asked for last; an older one still rendering is dropped.
+    int m_copyTurn = 0;
+    // Whether m_failure is about the equation as it is now.
+    bool m_judged = false;
     std::unique_ptr<QEventLoopLocker> m_clipboardLock;
 };

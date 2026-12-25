@@ -24,6 +24,11 @@ public:
         QColor color = Qt::black;
         // Invalid leaves the background transparent.
         QColor background;
+
+        bool operator==(const Equation &other) const {
+            return source == other.source && latex == other.latex && color == other.color
+                && background == other.background;
+        }
     };
 
     struct Result {

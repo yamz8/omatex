@@ -386,6 +386,145 @@ private slots:
         QCOMPARE(copied.at(2).at(0).toString(), QString("svg"));
     }
 
+    void copyOutlivesAWindowClosedAtOnce() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.path() + "/state.json", fakeTypst(dir.path(), "sleep 0.3; exec cat\n"));
+        QGuiApplication::clipboard()->setText("before");
+        backend.setSource("x");
+        QWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Copy, then close the only window while it still renders; exec()
+        // returns when the app would have quit.
+        QTimer::singleShot(0, &window, [&] { backend.copyPng(); window.close(); });
+        QSignalSpy copied(&backend, &Backend::copied);
+        connect(&backend, &Backend::copied, &window, [] { QTimer::singleShot(100, [] {
+            QGuiApplication::clipboard()->setText("from another app"); }); });
+        QTimer::singleShot(5000, &window, [] { QCoreApplication::exit(1); });
+        QCOMPARE(QCoreApplication::exec(), 0);
+        QCOMPARE(copied.count(), 1);
+    }
+
+    void theLastCopyWins() {
+        QTemporaryDir dir;
+        // PNG takes longer than SVG.
+        Backend backend(nullptr, dir.path() + "/state.json",
+                        fakeTypst(dir.path(), "[[ \"$*\" == *png* ]] && sleep 0.4\nexec cat\n"));
+        backend.setSource("x");
+        const QClipboard *clipboard = QGuiApplication::clipboard();
+        backend.copyPng();
+        backend.copySvg();
+        QTest::qWait(900);
+        QVERIFY(clipboard->mimeData()->hasFormat("image/svg+xml"));
+        backend.copyPng();
+        backend.copySource();
+        QTest::qWait(900);
+        QCOMPARE(clipboard->text(), QString("x"));
+        backend.copyPng();
+        QGuiApplication::clipboard()->setText("from another app");
+        QTest::qWait(900);
+        QCOMPARE(clipboard->text(), QString("from another app"));
+    }
+
+    void copyJudgesTheTextAsItIsNow() {
+        QTemporaryDir dir;
+        // Fails when the equation says bad, slowly.
+        Backend backend(nullptr, dir.path() + "/state.json",
+                        fakeTypst(dir.path(), "sleep 0.2\ntext=$(cat)\n[[ $text == *bad* ]] && { echo 'error: no' >&2; exit 1; }\necho \"$text\"\n"));
+        backend.setSource("bad");
+        QTRY_VERIFY(!backend.error().isEmpty());
+        QSignalSpy copied(&backend, &Backend::copied);
+        backend.setSource("good");
+        backend.copyPng();
+        QTRY_COMPARE(copied.count(), 1);
+        QTRY_VERIFY(backend.error().isEmpty());
+
+        // And a copy that fails says nothing about text typed since.
+        backend.setSource("bad");
+        backend.copyPng();
+        backend.setSource("");
+        QTest::qWait(600);
+        QVERIFY(backend.error().isEmpty());
+    }
+
+    void editsAreSavedAndShownWhileTyping() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.path() + "/state.json", fakeTypst(dir.path(), "exec cat\n"));
+        for (int i = 0; i < 40; ++i) {
+            backend.setSource(backend.source() + "x");
+            QTest::qWait(25);
+        }
+        QVERIFY(!backend.preview().isEmpty());
+        QVERIFY(QFile::exists(dir.path() + "/state.json"));
+    }
+
+    void backendKeepsAStateItCannotRead() {
+        QTemporaryDir dir;
+        const QByteArray damaged = "{\"latex\": \"precious";
+        QVERIFY(write(dir.path() + "/state.json", damaged));
+        {
+            Backend backend(nullptr, dir.path() + "/state.json", fakeTypst(dir.path(), "exec cat\n"));
+            backend.setTransparent(false);
+        }
+        bool kept = false;
+        for (const QFileInfo &info : QDir(dir.path()).entryInfoList({"state.json*"}, QDir::Files)) {
+            QFile file(info.filePath());
+            kept |= file.open(QIODevice::ReadOnly) && file.readAll() == damaged;
+        }
+        QVERIFY(kept);
+    }
+
+    void backendSaysWhenItCannotSave() {
+        QTemporaryDir dir;
+        // A file where the folder should be.
+        QVERIFY(write(dir.path() + "/omatex", "in the way"));
+        Backend backend(nullptr, dir.path() + "/omatex/state.json", fakeTypst(dir.path(), "exec cat\n"));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("can't save"));
+        backend.setSource("x");
+        QTRY_VERIFY(!backend.notice().isEmpty());
+        QVERIFY(backend.canCopy());
+        QVERIFY(QFile::remove(dir.path() + "/omatex"));
+        backend.setSource("y");
+        QTRY_VERIFY(backend.notice().isEmpty());
+    }
+
+    void rendererLimitsMemory() {
+        Renderer renderer;
+        const auto result = render(renderer, {"#{ let a = (0,) * 1000; while true { a = a + a } }", false, Qt::black, {}});
+        QCOMPARE(result.failure, Renderer::Failure::Rejected);
+    }
+
+    void twoWindowsKeepEachOthersWork() {
+        QTemporaryDir dir;
+        const QString state = dir.path() + "/state.json", typst = fakeTypst(dir.path(), "exec cat\n");
+        {
+            Backend first(nullptr, state, typst);
+            {
+                Backend second(nullptr, state, typst);
+                second.setSource("written in the second");
+            }
+            first.setTransparent(false);
+        }
+        Backend after(nullptr, state, typst);
+        QCOMPARE(after.source(), QString("written in the second"));
+        QVERIFY(!after.transparent());
+    }
+
+    void rendererUnpacksMitexAgain() {
+        QTemporaryDir dir, tmp;
+        const QByteArray before = qgetenv("TMPDIR");
+        qputenv("TMPDIR", tmp.path().toUtf8());
+        Renderer renderer;
+        const auto first = render(renderer, {"x", true, Qt::black, {}});
+        // As a cleaned /tmp leaves it, for an app left open for days.
+        for (const QFileInfo &info : QDir(tmp.path()).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+            QDir(info.filePath()).removeRecursively();
+        const auto second = render(renderer, {"x", true, Qt::black, {}});
+        before.isEmpty() ? qunsetenv("TMPDIR") : qputenv("TMPDIR", before);
+        QCOMPARE(first.failure, Renderer::Failure::None);
+        QVERIFY2(second.failure == Renderer::Failure::None, qPrintable(second.message));
+    }
+
     void themeFollowsTheTextSize() {
         QTemporaryDir dir;
         Theme theme(dir.path());

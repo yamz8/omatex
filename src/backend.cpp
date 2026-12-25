@@ -29,6 +29,9 @@ Backend::Backend(QObject *parent, const QString &stateFile, const QString &typst
     // windowless, until something else is copied.
     QClipboard *clipboard = QGuiApplication::clipboard();
     connect(clipboard, &QClipboard::dataChanged, this, [this, clipboard] {
+        // Whatever was copied since, here or elsewhere, is what the user wants.
+        if (!m_copying)
+            ++m_copyTurn;
         // The editor's own Ctrl+C counts too.
         if (m_copying || clipboard->ownsClipboard()) {
             if (!m_clipboardLock)
@@ -36,6 +39,16 @@ Backend::Backend(QObject *parent, const QString &stateFile, const QString &typst
         } else {
             m_clipboardLock.reset();
         }
+    });
+
+    // Coming back from installing Typst, or from making room on the disk.
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state != Qt::ApplicationActive)
+            return;
+        if (m_failure == Renderer::Failure::MissingTypst)
+            refresh();
+        if (m_saveFailed)
+            save();
     });
 
     load();
@@ -50,9 +63,9 @@ void Backend::setSource(const QString &source) {
     if (source == this->source())
         return;
     (m_latex ? m_latexSource : m_typstSource) = source;
+    edited(m_latex ? "latex" : "typst");
     emit sourceChanged();
     emit canCopyChanged();
-    edited();
 }
 
 // Each language keeps its own text: neither can be read as the other, and
@@ -61,26 +74,26 @@ void Backend::setLatex(bool latex) {
     if (latex == m_latex)
         return;
     m_latex = latex;
+    edited("language");
     emit latexChanged();
     emit sourceChanged();
     emit canCopyChanged();
-    edited();
 }
 
 void Backend::setColor(const QColor &color) {
     if (!color.isValid() || color == m_color)
         return;
     m_color = color;
+    edited("color");
     emit lookChanged();
-    edited();
 }
 
 void Backend::setTransparent(bool transparent) {
     if (transparent == m_transparent)
         return;
     m_transparent = transparent;
+    edited("transparent");
     emit lookChanged();
-    edited();
 }
 
 QColor Backend::paper() const {
@@ -91,10 +104,14 @@ Renderer::Equation Backend::equation() const {
     return {source(), m_latex, m_color, m_transparent ? QColor() : paper()};
 }
 
-void Backend::edited() {
-    m_unsaved = true;
-    m_save.start();
-    m_refresh.start();
+// Neither timer starts over, so typing without a pause still saves and shows.
+void Backend::edited(const QString &field) {
+    m_unsaved << field;
+    m_judged = false;
+    if (!m_save.isActive())
+        m_save.start();
+    if (!m_refresh.isActive())
+        m_refresh.start();
 }
 
 // One preview renders at a time, and the newest edit made meanwhile goes next,
@@ -130,6 +147,7 @@ void Backend::refresh() {
 }
 
 void Backend::setFailure(Renderer::Failure failure, const QString &message) {
+    m_judged = !m_refresh.isActive();
     if (failure == m_failure && message == m_message)
         return;
     m_failure = failure;
@@ -152,11 +170,20 @@ QString Backend::error() const {
     return {};
 }
 
+QString Backend::notice() const {
+    if (m_saveFailed)
+        return tr("The equation can't be saved in %1").arg(QFileInfo(m_stateFile).absolutePath());
+    if (!m_keptAside.isEmpty())
+        return tr("The last equation couldn't be read. Its file is kept as %1").arg(m_keptAside);
+    return {};
+}
+
 void Backend::copySource() {
     if (source().trimmed().isEmpty())
         return;
     auto *data = new QMimeData;
     data->setText(source());
+    ++m_copyTurn;
     copy(data);
     emit copied("source");
 }
@@ -172,14 +199,26 @@ void Backend::copy(QMimeData *data) {
 }
 
 void Backend::copyImage(Renderer::Format format) {
-    if (!canCopy())
+    // An error about the text before the last edit doesn't count.
+    if (source().trimmed().isEmpty() || (m_judged && !canCopy()))
         return;
-    // Rendered afresh: the preview may be an edit behind.
-    m_renderer.render(equation(), format, [this, format](const Renderer::Result &result) {
+    // Rendered afresh: the preview may be an edit behind. The app stays until
+    // it is done, however soon the window closes.
+    const Renderer::Equation asked = equation();
+    const int turn = ++m_copyTurn;
+    auto working = std::make_shared<QEventLoopLocker>();
+    m_renderer.render(asked, format, [this, format, asked, turn, working](const Renderer::Result &result) {
+        if (turn != m_copyTurn)
+            return;
         if (result.failure != Renderer::Failure::None) {
-            setFailure(result.failure, result.message);
+            if (asked == equation())
+                setFailure(result.failure, result.message);
+            emit copyFailed();
             return;
         }
+        // Typst is back, or was quicker this time.
+        if (m_failure != Renderer::Failure::None && asked == equation())
+            refresh();
         auto *data = new QMimeData;
         if (format == Renderer::Format::Svg) {
             data->setData("image/svg+xml", result.data);
@@ -195,9 +234,21 @@ void Backend::copyImage(Renderer::Format format) {
 
 void Backend::load() {
     QFile file(m_stateFile);
-    if (!file.open(QIODevice::ReadOnly))
+    if (!file.exists())
         return;
-    const QJsonObject state = QJsonDocument::fromJson(file.readAll()).object();
+    QJsonDocument document;
+    if (file.open(QIODevice::ReadOnly))
+        document = QJsonDocument::fromJson(file.readAll());
+    if (!document.isObject()) {
+        // Moved aside rather than written over: someone's equation is in it.
+        QString aside = m_stateFile + ".unreadable";
+        for (int i = 2; QFile::exists(aside); ++i)
+            aside = m_stateFile + ".unreadable-" + QString::number(i);
+        if (QFile::rename(m_stateFile, aside))
+            m_keptAside = aside;
+        return;
+    }
+    const QJsonObject state = document.object();
     m_latexSource = state.value("latex").toString();
     m_typstSource = state.value("typst").toString();
     m_latex = state.value("language").toString() != "typst";
@@ -206,19 +257,34 @@ void Backend::load() {
     m_transparent = state.value("transparent").toBool(true);
 }
 
+// Another window may have saved since this one started, so only what was
+// edited here is replaced.
 void Backend::save() {
-    if (!m_unsaved)
+    if (m_unsaved.isEmpty())
         return;
-    const QJsonObject state{{"latex", m_latexSource},
-                            {"typst", m_typstSource},
-                            {"language", m_latex ? "latex" : "typst"},
-                            {"color", m_color.name()},
-                            {"transparent", m_transparent}};
+    const QJsonObject mine{{"latex", m_latexSource},
+                           {"typst", m_typstSource},
+                           {"language", m_latex ? "latex" : "typst"},
+                           {"color", m_color.name()},
+                           {"transparent", m_transparent}};
+    QJsonObject state;
+    if (QFile saved(m_stateFile); saved.open(QIODevice::ReadOnly))
+        state = QJsonDocument::fromJson(saved.readAll()).object();
+    for (auto it = mine.begin(); it != mine.end(); ++it)
+        if (m_unsaved.contains(it.key()) || !state.contains(it.key()))
+            state.insert(it.key(), it.value());
+
     QDir().mkpath(QFileInfo(m_stateFile).absolutePath());
     QSaveFile file(m_stateFile);
     file.setDirectWriteFallback(false);
-    if (file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(state).toJson()) >= 0 && file.commit())
-        m_unsaved = false;
+    const bool saved = file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(state).toJson()) >= 0
+                    && file.commit();
+    if (saved)
+        m_unsaved.clear();
     else
         qWarning("omatex: can't save %s: %s", qPrintable(m_stateFile), qPrintable(file.errorString()));
+    if (saved == m_saveFailed) {
+        m_saveFailed = !saved;
+        emit errorChanged();
+    }
 }

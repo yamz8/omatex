@@ -7,11 +7,15 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
+#include <algorithm>
+#include <sys/resource.h>
 
 namespace {
 
 // Large enough to stay sharp on a projected slide: 12pt type is 100 px tall.
 const char pixelsPerInch[] = "600";
+
+constexpr rlim_t memoryLimit = rlim_t(2) << 30;
 
 QString typstString(const QString &text) {
     QString quoted = "\"";
@@ -99,17 +103,24 @@ QString Renderer::document(const Equation &equation) {
 }
 
 // Typst reads packages from the disk, so MiTeX is written out of the binary
-// into a folder that is also the only one the document can reach.
+// into a folder that is also the only one whose files the document can read.
+// (A Typst equation may still #import a published package, which Typst
+// downloads.) An app left open for days can find its folder cleaned out of
+// /tmp, so it is checked every time.
 bool Renderer::unpackMitex() {
-    if (m_root)
-        return m_root->isValid();
+    static const QStringList files{"lib.typ", "mitex.typ", "mitex.wasm", "specs/mod.typ", "specs/prelude.typ",
+                                   "specs/latex/standard.typ"};
+    if (m_root && std::all_of(files.begin(), files.end(), [this](const QString &name) {
+            return QFileInfo::exists(m_root->filePath(name)); }))
+        return true;
     m_root = std::make_unique<QTemporaryDir>();
-    if (!m_root->isValid())
+    if (!m_root->isValid()) {
+        m_root.reset();
         return false;
-    for (const char *name : {"lib.typ", "mitex.typ", "mitex.wasm", "specs/mod.typ", "specs/prelude.typ",
-                             "specs/latex/standard.typ"}) {
+    }
+    for (const QString &name : files) {
         const QString path = m_root->filePath(name);
-        QFile from(QString(":/mitex/") + name), to(path);
+        QFile from(":/mitex/" + name), to(path);
         if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !from.open(QIODevice::ReadOnly)
             || !to.open(QIODevice::WriteOnly) || to.write(from.readAll()) != from.size()) {
             m_root.reset();
@@ -142,7 +153,10 @@ void Renderer::render(const Equation &equation, Format format, const Callback &d
         if (error != QProcess::FailedToStart)
             return;
         process->deleteLater();
-        done({{}, Failure::MissingTypst, {}});
+        if (QFileInfo::exists(process->program()))
+            done({{}, Failure::Rejected, process->errorString()});
+        else
+            done({{}, Failure::MissingTypst, {}});
     });
     connect(process, &QProcess::finished, this, [process, done](int code, QProcess::ExitStatus status) {
         process->deleteLater();
@@ -159,6 +173,12 @@ void Renderer::render(const Equation &equation, Format format, const Callback &d
     // render, and Typst carries its own for math.
     if (!needsSystemFonts(equation.source))
         arguments << "--ignore-system-fonts";
+    // A few pasted characters can ask for any amount of memory, and every edit
+    // renders, so Typst fails before the desktop does.
+    process->setChildProcessModifier([] {
+        const rlimit limit{memoryLimit, memoryLimit};
+        setrlimit(RLIMIT_AS, &limit);
+    });
     process->start(typst, arguments << "-" << "-");
     process->write(document(equation).toUtf8());
     process->closeWriteChannel();
