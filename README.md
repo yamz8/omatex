@@ -3,7 +3,7 @@
 An equation pad for [Omarchy](https://omarchy.org). Type LaTeX or Typst, see it
 rendered as you type, and copy it as source, SVG or PNG.
 
-![Omatex showing the Gaussian integral](docs/omatex.png)
+![Typing equations in LaTeX and Typst, changing their colors, and copying one as a PNG](docs/demo.gif)
 
 - The equation and its background can each be black, white or any color, and the
   background can be transparent. The preview shows the copy as it will look; nothing
